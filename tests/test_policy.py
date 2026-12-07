@@ -1,10 +1,6 @@
-import importlib.util
-from pathlib import Path
 import unittest
 
-spec = importlib.util.spec_from_file_location('policy', Path(__file__).resolve().parents[1] / 'smart-export' / 'policy.py')
-policy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(policy)
+from remarkable_tools.core import export as policy
 
 class ExportPolicyTests(unittest.TestCase):
     def test_formats(self):

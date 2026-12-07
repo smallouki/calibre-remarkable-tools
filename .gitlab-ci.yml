@@ -14,3 +14,20 @@ secret_detection:
   stage: secret-detection
 include:
 - template: Security/Secret-Detection.gitlab-ci.yml
+
+python_tests:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python -B -m unittest discover -s tests -v
+
+plugin_archives:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - python -B build.py --output-dir dist
+    - python -B build.py --output-dir dist-verification
+    - diff -r dist dist-verification
+  artifacts:
+    paths:
+      - dist/*.zip

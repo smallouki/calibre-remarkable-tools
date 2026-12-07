@@ -1,0 +1,11 @@
+{
+  "genres": {
+    "Abenteuerroman": "Romane, in denen eine Reise, Expedition, Suche oder ein Überlebenskampf die Haupthandlung trägt. Für dokumentarische Reiseberichte oder Bücher mit einzelnen Abenteuerszenen ungeeignet.",
+    "Biografie": "Biografien, Autobiografien und Memoiren über das Leben realer Personen.",
+    "Historischer Roman": "Fiktion mit einem historischen Zeitraum als tragendem Teil der Handlung. Für Sachbücher zur Geschichte gilt Geschichte.",
+    "Humor & Satire": "Humoristische oder satirische Werke, bei denen Humor oder Satire die Form des ganzen Buches bestimmen.",
+    "Krimi & Thriller": "Kriminalromane, Ermittlungsromane und Thriller mit Verbrechen, Ermittlungen oder Spannung als zentralem Handlungselement.",
+    "Liebesroman": "Romane, in denen die Entwicklung einer romantischen Beziehung die Haupthandlung trägt. Eine Nebenhandlung mit Liebesgeschichte reicht für dieses Genre nicht aus."
+  },
+  "schema_version": 1
+}

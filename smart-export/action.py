@@ -6,17 +6,24 @@ from calibre.customize.conversion import OptionRecommendation
 from calibre.customize.ui import available_input_formats
 from calibre.gui2.convert.single import Config
 from calibre.ptempfile import PersistentTemporaryFile
-from calibre_plugins.remarkable_smart_export.policy import choose
+from calibre_plugins.remarkable_smart_export.core.export import choose
 
-DEVICES = {'reMarkable Paper Pro (Folder)', 'reMarkable Paper Pro Move (Folder)'}
+DEVICES = {'reMarkable Paper Pro (Folder)', 'reMarkable Paper Pro Move (Folder)', 'reMarkable Cloud'}
 
 class SmartExportAction(InterfaceAction):
     name = 'reMarkable Smart Export'
     action_spec = ('reMarkable Smart Export', 'sync.png', 'EPUB bevorzugen; PDF nur als Alternative', None)
     dont_add_to = frozenset(('context-menu-device',))
+    action_add_menu = True
 
     def genesis(self):
         self.qaction.triggered.connect(self.export)
+        self.create_menu_action(self.qaction.menu(), 'remarkable-cloud-tag-preview', 'Abgleich prüfen',
+                                triggered=self.preview_cloud_tags)
+
+    def preview_cloud_tags(self, checked=False):
+        from .tag_preview import open_preview
+        open_preview(self.gui)
 
     def export(self, checked=False):
         gui = self.gui
