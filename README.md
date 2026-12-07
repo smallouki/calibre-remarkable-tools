@@ -15,12 +15,21 @@ Minimum declared Calibre version is 9.18.0. The local export plugins declare mac
 
 ## Installation
 
-1. Run `python3 build.py` from the repository root. Building requires Rust/Cargo; it creates a single download bundle containing all four Calibre plugin ZIPs and a platform-specific Cloud adapter.
-2. Extract `remarkable_tools_calibre_*.zip`. In Calibre, open Preferences → Plugins → Load plugin from file and install the plugin ZIPs from its `plugins/` directory, then restart Calibre.
-3. Create local export folders for Paper Pro and Move. Use Connect/share → Connect to folder, selecting the matching virtual device type.
+Prebuilt bundles for Calibre users are published on the [GitHub Releases page](https://github.com/smallouki/calibre-remarkable-tools/releases). Download the bundle matching the computer running Calibre (`macos-arm64` for Apple Silicon or `linux-x86_64` for 64-bit Linux), extract it, and install the Cloud driver and Smart Export plugin ZIPs from its `plugins/` directory. No Rust toolchain is needed on the Calibre computer.
+
+1. Download and extract the platform-matching bundle from GitHub Releases.
+2. In Calibre, open Preferences → Plugins → Load plugin from file. Install `remarkable_cloud_driver_*.zip` and `remarkable_smart_export_*.zip` from the extracted `plugins/` directory, then restart Calibre.
+3. Use **Bei reMarkable anmelden** from the Smart Export menu to connect the account and select the Cloud folder.
 4. Select books in the library and invoke **reMarkable Smart Export**, rather than the standard Send to device action. Add the action to the toolbar in Preferences if necessary.
-5. Confirm any EPUB conversions. Keep the same library and target device connected while conversions run.
-6. Import exported files into the official reMarkable application manually. Connect handles device synchronization separately.
+5. Confirm any EPUB conversions. Keep the same library and Cloud device connected while conversions run.
+
+For source builds, run `python3 build.py` from the repository root. Building requires Rust/Cargo and creates bundles for the current OS and architecture. The separate Paper Pro and Paper Pro Move folder drivers are included in the bundle for users who prefer local export folders; those exports must be imported into the official reMarkable application manually.
+
+## Help in Calibre
+
+Open the **reMarkable Smart Export** menu and choose **Hilfe zu reMarkable Smart Export** for the offline guide. It explains the export choices, Cloud reconciliation, tags, reading data and duplicate review. The guide is bundled in the plugin and works without an Internet connection.
+
+For an individual setting or button, choose **Kontexthilfe (Umschalt+F1)** from the same menu, then click the control. Short tooltips are also available by hovering over supported controls. On macOS keyboards that capture F1 for brightness, use the menu item instead of the keyboard shortcut.
 
 ## Cloud device
 
@@ -107,6 +116,8 @@ python3 -B build.py --output-dir /tmp/remarkable-plugins
 Unit tests use the Python standard library. Building the Cloud ZIP additionally requires Rust/Cargo and packages a native adapter for the build machine's OS and architecture. Create release ZIPs on each supported platform; do not distribute a platform-mismatched Cloud ZIP. If Calibre CLI tools are available on `PATH` or in `/Applications/calibre.app`, the test suite also creates disposable libraries. Plugin installation and virtual folder transfer tests require Calibre 9.18.0 or later. These tests use an isolated Calibre configuration. The Smart Export test exercises the action with GUI and job-manager boundaries substituted.
 
 GitLab CI runs the Python suite, compares two independent Linux builds byte for byte and publishes the four plugin ZIPs plus the single-download bundle as job artifacts. Calibre integration tests skip on runners without Calibre. ZIP entries use fixed timestamps and permissions. The Smart Export ZIP embeds the common export policy.
+
+GitHub Actions runs the unit suite, builds reproducible macOS ARM64 and Linux x86_64 bundles, and exposes each bundle as a downloadable workflow artifact for 30 days. Pushing a `calibre-*` tag runs the same checks and publishes both bundles as persistent assets on the matching GitHub Release.
 
 ## Library Inventory
 
