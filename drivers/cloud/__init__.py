@@ -25,7 +25,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 11)
+    version = (0, 2, 12)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -51,7 +51,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_result = None
         self._inventory_error = None
         self._connect_job_scheduled = False
-        self._trace('plugin_instance_initialized', version='0.2.11')
+        self._trace('plugin_instance_initialized', version='0.2.12')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -262,6 +262,7 @@ class RemarkableCloud(DevicePlugin):
         try:
             device_manager.create_job(
                 connect,
+                None,
                 description='reMarkable Cloud: Gerät verbinden',
             )
             self._trace('device_connect_queued')

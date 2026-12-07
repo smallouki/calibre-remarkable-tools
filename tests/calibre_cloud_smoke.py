@@ -171,9 +171,9 @@ class FakeDeviceManager:
         self.connection_jobs = []
         self.connection_done = Event()
 
-    def create_job(self, func, done=None, description=''):
+    def create_job(self, func, done, description, args=None, kwargs=None):
         self.connection_jobs.append(description)
-        func()
+        func(*(args or ()), **(kwargs or {}))
 
     def do_connect(self, connected_devices, device_kind):
         check(device_kind == 'device', 'Cloud device used the wrong connection kind')
