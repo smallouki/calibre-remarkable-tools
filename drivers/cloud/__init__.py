@@ -1,5 +1,6 @@
 """Expose a scoped reMarkable Cloud library through Calibre's device view."""
 from pathlib import Path
+from threading import Event
 import json
 import os
 from time import gmtime
@@ -23,7 +24,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 1)
+    version = (0, 2, 2)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = True
@@ -104,24 +105,42 @@ class RemarkableCloud(DevicePlugin):
         if connected_device is None or connected_device != self.configured_device():
             raise DeviceError('reMarkable Cloud ist nicht konfiguriert.')
         adapter = CloudAdapter(*connected_device)
-        self.report_status(0.0, 'reMarkable Cloud: Verbindung wird aufgebaut; Cloud-Inventar wird geladen …')
         try:
-            inventory = adapter.inventory()
+            inventory = self.load_inventory_job(adapter)
         except (OSError, ValueError) as error:
             self.failed = connected_device
             message = f'reMarkable Cloud konnte nicht verbunden werden.\n\n{error}'
-            self.report_status(1.0, 'reMarkable Cloud: Verbindung fehlgeschlagen; Details wurden angezeigt.')
             raise OpenFeedback(message) from error
         self.adapter = adapter
         self.connected = connected_device
         self.library_uuid = str(library_uuid)
         self.initial_inventory = inventory
-        self.report_status(1.0, f'reMarkable Cloud verbunden: {len(inventory["documents"])} Dokumente im Ordnerinventar.')
 
-    def report_status(self, fraction, message):
-        reporter = getattr(self, 'report_progress', None)
-        if callable(reporter):
-            reporter(fraction, message)
+    @staticmethod
+    def load_inventory_job(adapter):
+        """Run the blocking Cloud read as a real Calibre job when the GUI exists."""
+        try:
+            from calibre.gui2.ui import get_gui
+            gui = get_gui()
+            device_manager = getattr(gui, 'device_manager', None) if gui is not None else None
+        except (ImportError, RuntimeError):
+            device_manager = None
+        if device_manager is None:
+            return adapter.inventory()
+
+        completed = Event()
+        job = device_manager.create_job(
+            adapter.inventory,
+            done=lambda finished: completed.set(),
+            description='reMarkable Cloud: Cloud-Inventar laden',
+        )
+        job.report_progress(0, 'Verbindung zur reMarkable Cloud; Inventar wird geladen …')
+        if not completed.wait(185):
+            job.abort()
+            raise OSError('Cloud-Inventarauftrag wurde nach 185 Sekunden nicht beendet.')
+        if job.failed:
+            raise OSError(str(job.exception or job._details))
+        return job.result
 
     def eject(self):
         self.ejected = self.connected

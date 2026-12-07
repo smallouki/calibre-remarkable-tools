@@ -105,25 +105,63 @@ check(driver.detect_managed_devices(()) is None, 'driver.detect_managed_devices(
 driver.preferences.update(enabled=True, adapter=str(fixture), folder_id=folder_id)
 detected = driver.detect_managed_devices(())
 check(detected == (str(fixture), folder_id), 'detected == (str(fixture), folder_id)')
-progress_events = []
-driver.reset(report_progress=lambda fraction, message: progress_events.append((fraction, message)),
-             detected_device=detected)
+driver.reset(detected_device=detected)
 driver_module = __import__(driver.__class__.__module__, fromlist=['CloudAdapter'])
-with patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
+
+class FakeDeviceJob:
+    def __init__(self, func, done, description):
+        self.description = description
+        self.notifications = []
+        self.failed = False
+        self.exception = None
+        self._details = ''
+        try:
+            self.result = func()
+        except Exception as error:
+            self.failed = True
+            self.exception = error
+            self._details = str(error)
+            self.result = None
+        self._done = done
+        done(self)
+
+    def report_progress(self, percent, message):
+        self.notifications.append((percent, message))
+
+    def abort(self):
+        pass
+
+class FakeDeviceManager:
+    def __init__(self):
+        self.jobs = []
+
+    def create_job(self, func, done, description):
+        job = FakeDeviceJob(func, done, description)
+        self.jobs.append(job)
+        return job
+
+fake_device_manager = FakeDeviceManager()
+fake_gui = SimpleNamespace(device_manager=fake_device_manager)
+with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
+        patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
     try:
         driver.open(detected, 'test-library')
     except OpenFeedback as error:
         check('HTTP 429' in str(error), 'connection failure omitted the adapter diagnostic')
     else:
         raise AssertionError('Cloud inventory failure did not produce visible OpenFeedback')
-check(any('Inventar wird geladen' in message for _, message in progress_events),
-      'Cloud inventory progress was not reported')
+check(fake_device_manager.jobs[-1].description == 'reMarkable Cloud: Cloud-Inventar laden',
+      'Cloud inventory was not submitted as a named Calibre job')
+check(fake_device_manager.jobs[-1].notifications and
+      'Inventar wird geladen' in fake_device_manager.jobs[-1].notifications[0][1],
+      'Cloud inventory job did not publish visible status text')
 check(driver.detect_managed_devices(()) is None,
       'failed Cloud connection was automatically retried on every device scan')
 detected = driver.detect_managed_devices((), force_refresh=True)
-driver.reset(report_progress=lambda fraction, message: progress_events.append((fraction, message)),
-             detected_device=detected)
-driver.open(detected, 'test-library')
+driver.reset(detected_device=detected)
+with patch('calibre.gui2.ui.get_gui', return_value=fake_gui):
+    driver.open(detected, 'test-library')
+check(len(fake_device_manager.jobs) == 2, 'successful Cloud connection did not create its Calibre job')
 books = driver.books()
 check([book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test'], "[book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test']")
 check([book.lpath for book in books] == [epub_id + '.epub', pdf_id + '.pdf'], "[book.lpath for book in books] == [epub_id + '.epub', pdf_id + '.pdf']")
