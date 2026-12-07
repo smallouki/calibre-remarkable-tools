@@ -108,41 +108,47 @@ check(detected == (str(fixture), folder_id), 'detected == (str(fixture), folder_
 driver.reset(detected_device=detected)
 driver_module = __import__(driver.__class__.__module__, fromlist=['CloudAdapter'])
 
-class FakeDeviceJob:
-    def __init__(self, func, done, description):
+class FakeThreadedJob:
+    def __init__(self, type_, description, func, args, kwargs, callback=None, **_):
+        from threading import Event
+        self.type = type_
         self.description = description
         self.notifications = []
         self.failed = False
         self.exception = None
-        self._details = ''
-        try:
-            self.result = func()
-        except Exception as error:
-            self.failed = True
-            self.exception = error
-            self._details = str(error)
-            self.result = None
-        self._done = done
-        done(self)
+        self.details = ''
+        self.abort = Event()
+        self.result = None
+        self._func = func
+        self._args = args
+        self._kwargs = kwargs
+        self._callback = callback
 
     def report_progress(self, percent, message):
         self.notifications.append((percent, message))
 
-    def abort(self):
-        pass
+    def run(self):
+        try:
+            self.result = self._func(*self._args, **self._kwargs)
+        except Exception as error:
+            self.failed = True
+            self.exception = error
+            self.details = str(error)
+        if self._callback:
+            self._callback(self)
 
-class FakeDeviceManager:
+class FakeJobManager:
     def __init__(self):
         self.jobs = []
 
-    def create_job(self, func, done, description):
-        job = FakeDeviceJob(func, done, description)
+    def run_threaded_job(self, job):
         self.jobs.append(job)
-        return job
+        job.run()
 
-fake_device_manager = FakeDeviceManager()
-fake_gui = SimpleNamespace(device_manager=fake_device_manager)
+fake_job_manager = FakeJobManager()
+fake_gui = SimpleNamespace(job_manager=fake_job_manager)
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
+        patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob), \
         patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
     try:
         driver.open(detected, 'test-library')
@@ -150,18 +156,21 @@ with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         check('HTTP 429' in str(error), 'connection failure omitted the adapter diagnostic')
     else:
         raise AssertionError('Cloud inventory failure did not produce visible OpenFeedback')
-check(fake_device_manager.jobs[-1].description == 'reMarkable Cloud: Cloud-Inventar laden',
+check(fake_job_manager.jobs[-1].description == 'reMarkable Cloud: Cloud-Inventar laden',
       'Cloud inventory was not submitted as a named Calibre job')
-check(fake_device_manager.jobs[-1].notifications and
-      'Inventar wird geladen' in fake_device_manager.jobs[-1].notifications[0][1],
+check(fake_job_manager.jobs[-1].notifications and
+      'Inventar wird geladen' in fake_job_manager.jobs[-1].notifications[0][1],
       'Cloud inventory job did not publish visible status text')
+check(fake_job_manager.jobs[-1].failed and 'HTTP 429' in fake_job_manager.jobs[-1].details,
+      'failed Cloud inventory was not retained as a failed Calibre job')
 check(driver.detect_managed_devices(()) is None,
       'failed Cloud connection was automatically retried on every device scan')
 detected = driver.detect_managed_devices((), force_refresh=True)
 driver.reset(detected_device=detected)
-with patch('calibre.gui2.ui.get_gui', return_value=fake_gui):
+with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
+        patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob):
     driver.open(detected, 'test-library')
-check(len(fake_device_manager.jobs) == 2, 'successful Cloud connection did not create its Calibre job')
+check(len(fake_job_manager.jobs) == 2, 'successful Cloud connection did not create its Calibre job')
 books = driver.books()
 check([book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test'], "[book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test']")
 check([book.lpath for book in books] == [epub_id + '.epub', pdf_id + '.pdf'], "[book.lpath for book in books] == [epub_id + '.epub', pdf_id + '.pdf']")

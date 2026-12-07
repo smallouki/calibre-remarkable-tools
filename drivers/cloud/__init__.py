@@ -24,7 +24,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 2)
+    version = (0, 2, 3)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = True
@@ -118,28 +118,34 @@ class RemarkableCloud(DevicePlugin):
 
     @staticmethod
     def load_inventory_job(adapter):
-        """Run the blocking Cloud read as a real Calibre job when the GUI exists."""
+        """Run the blocking Cloud read in Calibre's general threaded job manager."""
         try:
             from calibre.gui2.ui import get_gui
+            from calibre.gui2.threaded_jobs import ThreadedJob
             gui = get_gui()
-            device_manager = getattr(gui, 'device_manager', None) if gui is not None else None
+            job_manager = getattr(gui, 'job_manager', None) if gui is not None else None
         except (ImportError, RuntimeError):
-            device_manager = None
-        if device_manager is None:
+            job_manager = None
+            ThreadedJob = None
+        if job_manager is None or ThreadedJob is None:
             return adapter.inventory()
 
         completed = Event()
-        job = device_manager.create_job(
+        job = ThreadedJob(
+            'reMarkable Cloud',
+            'reMarkable Cloud: Cloud-Inventar laden',
             adapter.inventory,
-            done=lambda finished: completed.set(),
-            description='reMarkable Cloud: Cloud-Inventar laden',
+            (),
+            {},
+            callback=lambda finished: completed.set(),
         )
         job.report_progress(0, 'Verbindung zur reMarkable Cloud; Inventar wird geladen …')
+        job_manager.run_threaded_job(job)
         if not completed.wait(185):
-            job.abort()
+            job.abort.set()
             raise OSError('Cloud-Inventarauftrag wurde nach 185 Sekunden nicht beendet.')
         if job.failed:
-            raise OSError(str(job.exception or job._details))
+            raise OSError(str(job.exception or job.details))
         return job.result
 
     def eject(self):
