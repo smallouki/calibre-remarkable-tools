@@ -162,8 +162,30 @@ class FakeJobManager:
         self.jobs.append(job)
         job.run()
 
+class FakeDeviceManager:
+    def __init__(self):
+        from threading import Event
+        self.job_manager = fake_job_manager
+        self.is_device_connected = False
+        self.connected_device = None
+        self.connection_jobs = []
+        self.connection_done = Event()
+
+    def create_job(self, func, done=None, description=''):
+        self.connection_jobs.append(description)
+        func()
+
+    def do_connect(self, connected_devices, device_kind):
+        check(device_kind == 'device', 'Cloud device used the wrong connection kind')
+        for plugin, detected in connected_devices:
+            plugin.open(detected, 'test-library')
+            self.connected_device = plugin
+            self.is_device_connected = True
+        self.connection_done.set()
+
 fake_job_manager = FakeJobManager()
-fake_gui = SimpleNamespace(device_manager=SimpleNamespace(job_manager=fake_job_manager))
+fake_device_manager = FakeDeviceManager()
+fake_gui = SimpleNamespace(device_manager=fake_device_manager)
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob), \
         patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
@@ -187,7 +209,12 @@ with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob):
     driver.startup()
     check(driver._inventory_event.wait(2), 'startup did not submit its successful inventory job')
-    driver.open(detected, 'test-library')
+    check(fake_device_manager.connection_done.wait(2),
+          'successful inventory did not finish Calibre device connection')
+    check(fake_device_manager.connected_device is driver,
+          'successful startup inventory did not connect the Cloud device')
+    check(fake_device_manager.connection_jobs == ['reMarkable Cloud: Gerät verbinden'],
+          'Cloud device connection was not submitted through Calibre device manager')
 check(len(fake_job_manager.jobs) == 2, 'successful Cloud connection did not create its Calibre job')
 books = driver.books()
 check([book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test'], "[book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test']")

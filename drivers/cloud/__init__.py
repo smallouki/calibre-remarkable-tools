@@ -25,7 +25,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 10)
+    version = (0, 2, 11)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -50,7 +50,8 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_job = None
         self._inventory_result = None
         self._inventory_error = None
-        self._trace('plugin_instance_initialized', version='0.2.10')
+        self._connect_job_scheduled = False
+        self._trace('plugin_instance_initialized', version='0.2.11')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -114,6 +115,7 @@ class RemarkableCloud(DevicePlugin):
                     self._inventory_job = None
                     self._inventory_result = None
                     self._inventory_error = None
+                    self._connect_job_scheduled = False
         configured = self.configured_device()
         if not self._detection_trace_written:
             self._detection_trace_written = True
@@ -220,6 +222,8 @@ class RemarkableCloud(DevicePlugin):
                     self._inventory_error = (OSError(str(job.exception or job.details))
                                              if job.failed else None)
             completed.set()
+            if not job.failed:
+                self._schedule_device_connection(device_manager, key)
 
         def inventory_task(**_job_context):
             return adapter.inventory()
@@ -237,6 +241,34 @@ class RemarkableCloud(DevicePlugin):
                 self._inventory_job = job
         job_manager.run_threaded_job(job)
         self._trace('inventory_job_submitted')
+
+    def _schedule_device_connection(self, device_manager, key):
+        """Ask Calibre's device thread to open this virtual device after inventory."""
+        with self._inventory_lock:
+            if self._connect_job_scheduled:
+                return
+            self._connect_job_scheduled = True
+
+        def connect():
+            if device_manager.is_device_connected:
+                already_connected = device_manager.connected_device is self
+                self._trace('device_connect_skipped', already_connected=already_connected,
+                            other_device_connected=not already_connected)
+                return
+            self._trace('device_connect_started')
+            device_manager.do_connect([(self, key)], device_kind='device')
+            self._trace('device_connect_finished', connected=device_manager.connected_device is self)
+
+        try:
+            device_manager.create_job(
+                connect,
+                description='reMarkable Cloud: Gerät verbinden',
+            )
+            self._trace('device_connect_queued')
+        except Exception as error:
+            with self._inventory_lock:
+                self._connect_job_scheduled = False
+            self._trace('device_connect_schedule_failed', error_type=type(error).__name__)
 
     def load_inventory_job(self, adapter):
         """Wait for the startup inventory job without issuing a duplicate read."""
