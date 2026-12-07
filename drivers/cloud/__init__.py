@@ -7,7 +7,7 @@ import traceback
 from types import SimpleNamespace
 from uuid import UUID
 
-from calibre.devices.errors import DeviceError
+from calibre.devices.errors import DeviceError, OpenFeedback
 from calibre.devices.interface import DevicePlugin
 from calibre.devices.usbms.books import Book, BookList
 from calibre.ebooks.metadata.book.base import Metadata
@@ -23,7 +23,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 0)
+    version = (0, 2, 1)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = True
@@ -104,15 +104,24 @@ class RemarkableCloud(DevicePlugin):
         if connected_device is None or connected_device != self.configured_device():
             raise DeviceError('reMarkable Cloud ist nicht konfiguriert.')
         adapter = CloudAdapter(*connected_device)
+        self.report_status(0.0, 'reMarkable Cloud: Verbindung wird aufgebaut; Cloud-Inventar wird geladen …')
         try:
             inventory = adapter.inventory()
         except (OSError, ValueError) as error:
             self.failed = connected_device
-            raise DeviceError(str(error)) from error
+            message = f'reMarkable Cloud konnte nicht verbunden werden.\n\n{error}'
+            self.report_status(1.0, 'reMarkable Cloud: Verbindung fehlgeschlagen; Details wurden angezeigt.')
+            raise OpenFeedback(message) from error
         self.adapter = adapter
         self.connected = connected_device
         self.library_uuid = str(library_uuid)
         self.initial_inventory = inventory
+        self.report_status(1.0, f'reMarkable Cloud verbunden: {len(inventory["documents"])} Dokumente im Ordnerinventar.')
+
+    def report_status(self, fraction, message):
+        reporter = getattr(self, 'report_progress', None)
+        if callable(reporter):
+            reporter(fraction, message)
 
     def eject(self):
         self.ejected = self.connected

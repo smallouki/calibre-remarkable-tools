@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from calibre.customize.ui import initialized_plugins
-from calibre.devices.errors import DeviceError
+from calibre.devices.errors import DeviceError, OpenFeedback
 from calibre.gui2.device import DeviceManager
 from calibre.gui2 import Application
 from calibre.ebooks.metadata.book.base import Metadata
@@ -105,7 +105,24 @@ check(driver.detect_managed_devices(()) is None, 'driver.detect_managed_devices(
 driver.preferences.update(enabled=True, adapter=str(fixture), folder_id=folder_id)
 detected = driver.detect_managed_devices(())
 check(detected == (str(fixture), folder_id), 'detected == (str(fixture), folder_id)')
-driver.reset()
+progress_events = []
+driver.reset(report_progress=lambda fraction, message: progress_events.append((fraction, message)),
+             detected_device=detected)
+driver_module = __import__(driver.__class__.__module__, fromlist=['CloudAdapter'])
+with patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
+    try:
+        driver.open(detected, 'test-library')
+    except OpenFeedback as error:
+        check('HTTP 429' in str(error), 'connection failure omitted the adapter diagnostic')
+    else:
+        raise AssertionError('Cloud inventory failure did not produce visible OpenFeedback')
+check(any('Inventar wird geladen' in message for _, message in progress_events),
+      'Cloud inventory progress was not reported')
+check(driver.detect_managed_devices(()) is None,
+      'failed Cloud connection was automatically retried on every device scan')
+detected = driver.detect_managed_devices((), force_refresh=True)
+driver.reset(report_progress=lambda fraction, message: progress_events.append((fraction, message)),
+             detected_device=detected)
 driver.open(detected, 'test-library')
 books = driver.books()
 check([book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test'], "[book.title for book in books] == ['EPUB im Unterordner', 'PDF / Test']")
@@ -116,7 +133,7 @@ check(not driver.books('carda'), "not driver.books('carda')")
 stream = io.BytesIO()
 driver.get_file(books[0].path, stream)
 check(stream.getvalue() == payload, 'stream.getvalue() == payload')
-paths = DeviceManager._prepare_addable_books(SimpleNamespace(device=driver),
+paths = DeviceManager._prepare_addable_books(SimpleNamespace(device_or_fail=lambda: driver),
                                              [books[1].path, 'unlisted.epub'])
 check(Path(paths[0]).suffix == '.pdf' and Path(paths[0]).read_bytes() == payload, "Path(paths[0]).suffix == '.pdf' and Path(paths[0]).read_bytes() == payload")
 check(paths[1][0] == 'unlisted.epub' and isinstance(paths[1][1], DeviceError), "paths[1][0] == 'unlisted.epub' and isinstance(paths[1][1], DeviceError)")

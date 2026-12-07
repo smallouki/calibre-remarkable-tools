@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import json
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
@@ -15,11 +14,16 @@ class CloudAdapter:
 
     def run(self, *args):
         try:
-            subprocess.run([self.executable, *args], check=True, capture_output=True, timeout=90)
-        except subprocess.CalledProcessError:
-            raise OSError('Cloud-Abruf fehlgeschlagen. Verbindung, Ordner und Dokumentrevision prüfen.') from None
+            return subprocess.run([self.executable, *args], check=True, capture_output=True,
+                                  timeout=180, text=True)
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or '').strip()
+            if detail:
+                detail = detail[-2000:]
+                raise OSError(detail) from None
+            raise OSError('Cloud-Abruf fehlgeschlagen; der Adapter lieferte keine Diagnose.') from None
         except subprocess.TimeoutExpired:
-            raise OSError('Cloud-Abruf hat das Zeitlimit überschritten.') from None
+            raise OSError('Cloud-Abruf hat das Zeitlimit von 180 Sekunden überschritten.') from None
 
     def inventory(self):
         with TemporaryDirectory(prefix='remarkable-cloud-index-') as name:
