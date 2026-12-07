@@ -146,7 +146,7 @@ class FakeJobManager:
         job.run()
 
 fake_job_manager = FakeJobManager()
-fake_gui = SimpleNamespace(job_manager=fake_job_manager)
+fake_gui = SimpleNamespace(device_manager=SimpleNamespace(job_manager=fake_job_manager))
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob), \
         patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):

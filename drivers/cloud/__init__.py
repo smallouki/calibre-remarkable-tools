@@ -24,7 +24,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 3)
+    version = (0, 2, 4)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = True
@@ -123,12 +123,15 @@ class RemarkableCloud(DevicePlugin):
             from calibre.gui2.ui import get_gui
             from calibre.gui2.threaded_jobs import ThreadedJob
             gui = get_gui()
-            job_manager = getattr(gui, 'job_manager', None) if gui is not None else None
         except (ImportError, RuntimeError):
-            job_manager = None
+            gui = None
             ThreadedJob = None
-        if job_manager is None or ThreadedJob is None:
+        if gui is None:
             return adapter.inventory()
+        device_manager = getattr(gui, 'device_manager', None)
+        job_manager = getattr(device_manager, 'job_manager', None)
+        if job_manager is None or ThreadedJob is None:
+            raise OSError('Calibres Auftragsmanager ist nicht verfügbar; Cloud-Inventar wurde nicht gestartet.')
 
         completed = Event()
         job = ThreadedJob(
