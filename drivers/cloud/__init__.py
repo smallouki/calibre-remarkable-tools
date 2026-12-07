@@ -1,6 +1,7 @@
 """Expose a scoped reMarkable Cloud library through Calibre's device view."""
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
+from datetime import datetime
 import json
 import os
 from time import gmtime, monotonic, sleep
@@ -24,7 +25,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 6)
+    version = (0, 2, 8)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -42,6 +43,35 @@ class RemarkableCloud(DevicePlugin):
         self.documents = {}
         self.initial_inventory = None
         self.library_uuid = None
+        self._detection_trace_written = False
+        self._inventory_lock = Lock()
+        self._inventory_key = None
+        self._inventory_event = None
+        self._inventory_job = None
+        self._inventory_result = None
+        self._inventory_error = None
+        self._trace('plugin_instance_initialized', version='0.2.8')
+
+    def _trace(self, event, **details):
+        """Write minimal startup diagnostics without account or library data."""
+        try:
+            path = Path(config_dir) / 'plugins' / 'remarkable-cloud-diagnostics.jsonl'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                'at': datetime.now().astimezone().isoformat(timespec='seconds'),
+                'event': event,
+                **details,
+            }
+            with path.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + '\n')
+        except OSError:
+            pass
+
+    def startup(self):
+        configured = self.configured_device()
+        self._trace('device_plugin_startup', configured=configured is not None)
+        if configured is not None and configured not in (self.ejected, self.failed):
+            self._ensure_inventory_job(CloudAdapter(*configured))
 
     @classmethod
     def settings(cls):
@@ -77,7 +107,18 @@ class RemarkableCloud(DevicePlugin):
     def detect_managed_devices(self, devices_on_system, force_refresh=False):
         if force_refresh:
             self.ejected = self.failed = None
+            with self._inventory_lock:
+                if self._inventory_event is not None and self._inventory_event.is_set():
+                    self._inventory_key = None
+                    self._inventory_event = None
+                    self._inventory_job = None
+                    self._inventory_result = None
+                    self._inventory_error = None
         configured = self.configured_device()
+        if not self._detection_trace_written:
+            self._detection_trace_written = True
+            self._trace('managed_device_detection', configured=configured is not None,
+                        force_refresh=bool(force_refresh), failed_latched=self.failed is not None)
         if configured not in (self.ejected, self.failed):
             return configured
         return None
@@ -102,12 +143,14 @@ class RemarkableCloud(DevicePlugin):
         self.report_progress = report_progress
 
     def open(self, connected_device, library_uuid):
+        self._trace('open_called', configured=connected_device == self.configured_device())
         if connected_device is None or connected_device != self.configured_device():
             raise DeviceError('reMarkable Cloud ist nicht konfiguriert.')
         adapter = CloudAdapter(*connected_device)
         try:
             inventory = self.load_inventory_job(adapter)
         except (OSError, ValueError) as error:
+            self._trace('open_failed', error_type=type(error).__name__)
             self.failed = connected_device
             message = f'reMarkable Cloud konnte nicht verbunden werden.\n\n{error}'
             raise OpenFeedback(message) from error
@@ -115,14 +158,41 @@ class RemarkableCloud(DevicePlugin):
         self.connected = connected_device
         self.library_uuid = str(library_uuid)
         self.initial_inventory = inventory
+        self._trace('open_succeeded', document_count=len(inventory.get('documents', ())))
 
-    @staticmethod
-    def load_inventory_job(adapter):
-        """Run the blocking Cloud read in Calibre's general threaded job manager."""
+    def _ensure_inventory_job(self, adapter):
+        """Queue one inventory job per configured Cloud folder."""
+        key = (str(adapter.executable), adapter.folder)
+        with self._inventory_lock:
+            if self._inventory_key == key and self._inventory_event is not None:
+                return self._inventory_event
+            completed = Event()
+            self._inventory_key = key
+            self._inventory_event = completed
+            self._inventory_job = None
+            self._inventory_result = None
+            self._inventory_error = None
+        Thread(target=self._submit_inventory_job, args=(adapter, key, completed),
+               name='reMarkable Cloud inventory submit', daemon=True).start()
+        return completed
+
+    def _submit_inventory_job(self, adapter, key, completed):
+        """Wait for Calibre's GUI, then submit and retain the actual job result."""
+        try:
+            self._queue_inventory_job(adapter, key, completed)
+        except Exception as error:
+            self._trace('inventory_job_submit_failed', error_type=type(error).__name__)
+            with self._inventory_lock:
+                if self._inventory_key == key:
+                    self._inventory_error = OSError(str(error))
+            completed.set()
+
+    def _queue_inventory_job(self, adapter, key, completed):
         try:
             from calibre.gui2.ui import get_gui
             from calibre.gui2.threaded_jobs import ThreadedJob
         except ImportError as error:
+            self._trace('job_manager_import_failed', error_type=type(error).__name__)
             raise OSError('Calibres GUI-Auftragsmanager konnte nicht geladen werden.') from error
 
         deadline = monotonic() + 15
@@ -138,25 +208,49 @@ class RemarkableCloud(DevicePlugin):
                 break
             sleep(0.1)
         if job_manager is None:
+            self._trace('job_manager_wait_failed')
             raise OSError('Calibres Auftragsmanager wurde beim Start nicht verfügbar; Cloud-Inventar wurde nicht gestartet.')
 
-        completed = Event()
+        def finished(job):
+            self._trace('inventory_job_finished', failed=bool(job.failed),
+                        error_type=type(job.exception).__name__ if job.exception else None)
+            with self._inventory_lock:
+                if self._inventory_key == key:
+                    self._inventory_result = job.result
+                    self._inventory_error = (OSError(str(job.exception or job.details))
+                                             if job.failed else None)
+            completed.set()
+
         job = ThreadedJob(
             'reMarkable Cloud',
             'reMarkable Cloud: Cloud-Inventar laden',
             adapter.inventory,
             (),
             {},
-            callback=lambda finished: completed.set(),
+            callback=finished,
         )
         job.report_progress(0, 'Verbindung zur reMarkable Cloud; Inventar wird geladen …')
+        with self._inventory_lock:
+            if self._inventory_key == key:
+                self._inventory_job = job
+        self._trace('inventory_job_submitted')
         job_manager.run_threaded_job(job)
+
+    def load_inventory_job(self, adapter):
+        """Wait for the startup inventory job without issuing a duplicate read."""
+        completed = self._ensure_inventory_job(adapter)
         if not completed.wait(185):
-            job.abort.set()
+            with self._inventory_lock:
+                job = self._inventory_job
+            if job is not None:
+                job.abort.set()
             raise OSError('Cloud-Inventarauftrag wurde nach 185 Sekunden nicht beendet.')
-        if job.failed:
-            raise OSError(str(job.exception or job.details))
-        return job.result
+        with self._inventory_lock:
+            error = self._inventory_error
+            inventory = self._inventory_result
+        if error is not None:
+            raise OSError(str(error))
+        return inventory
 
     def eject(self):
         self.ejected = self.connected

@@ -110,7 +110,9 @@ with patch('calibre.gui2.ui.get_gui', return_value=None), \
         patch.object(driver_module, 'monotonic', side_effect=(0, 1, 16)), \
         patch.object(driver_module, 'sleep'):
     try:
-        driver.load_inventory_job(SimpleNamespace(inventory=lambda: silent_fallback_calls.append(True)))
+        driver.load_inventory_job(SimpleNamespace(executable=Path('/tmp/fake-cloud-adapter'),
+                                                  folder=folder_id,
+                                                  inventory=lambda: silent_fallback_calls.append(True)))
     except OSError as error:
         check('Auftragsmanager wurde beim Start nicht verfügbar' in str(error),
               'missing startup GUI did not produce an explicit diagnostic')
@@ -164,6 +166,8 @@ fake_gui = SimpleNamespace(device_manager=SimpleNamespace(job_manager=fake_job_m
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob), \
         patch.object(driver_module.CloudAdapter, 'inventory', side_effect=OSError('HTTP 429 Too Many Requests')):
+    driver.startup()
+    check(driver._inventory_event.wait(2), 'startup did not submit and finish its inventory job')
     try:
         driver.open(detected, 'test-library')
     except OpenFeedback as error:
@@ -183,6 +187,8 @@ detected = driver.detect_managed_devices((), force_refresh=True)
 driver.reset(detected_device=detected)
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob):
+    driver.startup()
+    check(driver._inventory_event.wait(2), 'startup did not submit its successful inventory job')
     driver.open(detected, 'test-library')
 check(len(fake_job_manager.jobs) == 2, 'successful Cloud connection did not create its Calibre job')
 books = driver.books()
