@@ -9,7 +9,7 @@ Calibre plugins for local reMarkable export and scoped Cloud access through a se
 | Paper Pro folder driver | 0.1.0 | Virtual device, EPUB/PDF |
 | Paper Pro Move folder driver | 0.1.0 | Virtual device, EPUB/PDF |
 | reMarkable Smart Export | 0.1.8 | EPUB-first export and reviewed Cloud tag reconciliation |
-| reMarkable Cloud | 0.2.8 | Calibre device view and original EPUB/PDF download |
+| reMarkable Cloud | 0.2.9 | Calibre device view and original EPUB/PDF download |
 
 Minimum declared Calibre version is 9.18.0. The local export plugins declare macOS, Linux and Windows. The Cloud driver declares macOS and Linux and is verified on macOS.
 

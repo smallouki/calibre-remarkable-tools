@@ -129,7 +129,6 @@ class FakeThreadedJob:
         from threading import Event
         self.type = type_
         self.description = description
-        self.notifications = []
         self.failed = False
         self.exception = None
         self.details = ''
@@ -139,9 +138,6 @@ class FakeThreadedJob:
         self._args = args
         self._kwargs = kwargs
         self._callback = callback
-
-    def report_progress(self, percent, message):
-        self.notifications.append((percent, message))
 
     def run(self):
         try:
@@ -176,9 +172,6 @@ with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
         raise AssertionError('Cloud inventory failure did not produce visible OpenFeedback')
 check(fake_job_manager.jobs[-1].description == 'reMarkable Cloud: Cloud-Inventar laden',
       'Cloud inventory was not submitted as a named Calibre job')
-check(fake_job_manager.jobs[-1].notifications and
-      'Inventar wird geladen' in fake_job_manager.jobs[-1].notifications[0][1],
-      'Cloud inventory job did not publish visible status text')
 check(fake_job_manager.jobs[-1].failed and 'HTTP 429' in fake_job_manager.jobs[-1].details,
       'failed Cloud inventory was not retained as a failed Calibre job')
 check(driver.detect_managed_devices(()) is None,
