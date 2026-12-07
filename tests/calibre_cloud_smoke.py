@@ -101,6 +101,8 @@ fixture.chmod(0o700)
 
 driver = next(plugin for plugin in initialized_plugins() if plugin.name == 'reMarkable Cloud')
 check(driver.is_customizable(), 'driver.is_customizable()')
+check(not driver.MANAGES_DEVICE_PRESENCE,
+      'Cloud driver must use Calibre managed-device detection instead of USB scanning')
 check(driver.detect_managed_devices(()) is None, 'driver.detect_managed_devices(()) is None')
 driver.preferences.update(enabled=True, adapter=str(fixture), folder_id=folder_id)
 detected = driver.detect_managed_devices(())

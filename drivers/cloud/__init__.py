@@ -24,10 +24,10 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 4)
+    version = (0, 2, 5)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
-    MANAGES_DEVICE_PRESENCE = True
+    MANAGES_DEVICE_PRESENCE = False
     FORMATS = ['epub', 'pdf']
     CAN_SET_METADATA = []
     BACKLOADING_ERROR_MESSAGE = None
