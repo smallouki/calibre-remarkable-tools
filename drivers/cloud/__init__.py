@@ -16,6 +16,7 @@ from calibre.ebooks.metadata.book.base import Metadata
 from calibre import sanitize_file_name
 from calibre.ptempfile import PersistentTemporaryDirectory
 from calibre.utils.config import JSONConfig, config_dir
+from qt.core import QTimer
 
 from .adapter import CloudAdapter
 
@@ -25,7 +26,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 13)
+    version = (0, 2, 14)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -51,7 +52,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_result = None
         self._inventory_error = None
         self._connect_job_scheduled = False
-        self._trace('plugin_instance_initialized', version='0.2.13')
+        self._trace('plugin_instance_initialized', version='0.2.14')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -223,7 +224,7 @@ class RemarkableCloud(DevicePlugin):
                                              if job.failed else None)
             completed.set()
             if not job.failed:
-                self._schedule_device_connection(device_manager, key)
+                self._schedule_device_connection(gui, device_manager, key)
 
         def inventory_task(**_job_context):
             return adapter.inventory()
@@ -242,7 +243,7 @@ class RemarkableCloud(DevicePlugin):
         job_manager.run_threaded_job(job)
         self._trace('inventory_job_submitted')
 
-    def _schedule_device_connection(self, device_manager, key):
+    def _schedule_device_connection(self, gui, device_manager, key):
         """Ask Calibre's device thread to open this virtual device after inventory."""
         with self._inventory_lock:
             if self._connect_job_scheduled:
@@ -259,27 +260,36 @@ class RemarkableCloud(DevicePlugin):
             device_manager.do_connect([(self, key)], device_kind='device')
             self._trace('device_connect_finished', connected=device_manager.connected_device is self)
 
-        try:
-            device_manager.create_job(
-                connect,
-                lambda _job: None,
-                description='reMarkable Cloud: Gerät verbinden',
-            )
-            self._trace('device_connect_queued')
-        except Exception as error:
-            with self._inventory_lock:
-                self._connect_job_scheduled = False
-            message = str(error)[:500]
-            self._trace('device_connect_schedule_failed', error_type=type(error).__name__,
-                        error=message)
+        def submit_connection_job():
             try:
-                device_manager.open_feedback_msg(
-                    self.get_gui_name(),
-                    f'Calibre konnte reMarkable Cloud nicht verbinden: {message}',
+                device_manager.create_job(
+                    connect,
+                    lambda _job: None,
+                    description='reMarkable Cloud: Gerät verbinden',
                 )
-            except Exception as feedback_error:
-                self._trace('device_connect_feedback_failed',
-                            error_type=type(feedback_error).__name__)
+                self._trace('device_connect_queued')
+            except Exception as error:
+                self._report_connection_schedule_error(device_manager, error)
+
+        try:
+            QTimer.singleShot(0, gui, submit_connection_job)
+            self._trace('device_connect_dispatch_requested')
+        except Exception as error:
+            self._report_connection_schedule_error(device_manager, error)
+
+    def _report_connection_schedule_error(self, device_manager, error):
+        with self._inventory_lock:
+            self._connect_job_scheduled = False
+        message = str(error)[:500]
+        self._trace('device_connect_schedule_failed', error_type=type(error).__name__, error=message)
+        try:
+            device_manager.open_feedback_msg(
+                self.get_gui_name(),
+                OpenFeedback(f'Calibre konnte reMarkable Cloud nicht verbinden: {message}'),
+            )
+        except Exception as feedback_error:
+            self._trace('device_connect_feedback_failed',
+                        error_type=type(feedback_error).__name__)
 
     def load_inventory_job(self, adapter):
         """Wait for the startup inventory job without issuing a duplicate read."""

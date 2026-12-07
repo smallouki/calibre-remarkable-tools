@@ -184,6 +184,12 @@ class FakeDeviceManager:
             self.is_device_connected = True
         self.connection_done.set()
 
+class FakeQTimer:
+    @staticmethod
+    def singleShot(delay, context, callback):
+        check(delay == 0, 'Cloud connection was not dispatched immediately')
+        callback()
+
 fake_job_manager = FakeJobManager()
 fake_device_manager = FakeDeviceManager()
 fake_gui = SimpleNamespace(device_manager=fake_device_manager)
@@ -207,7 +213,8 @@ check(driver.detect_managed_devices(()) is None,
 detected = driver.detect_managed_devices((), force_refresh=True)
 driver.reset(detected_device=detected)
 with patch('calibre.gui2.ui.get_gui', return_value=fake_gui), \
-        patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob):
+        patch('calibre.gui2.threaded_jobs.ThreadedJob', FakeThreadedJob), \
+        patch.object(driver_module, 'QTimer', FakeQTimer):
     driver.startup()
     check(driver._inventory_event.wait(2), 'startup did not submit its successful inventory job')
     check(fake_device_manager.connection_done.wait(2),
