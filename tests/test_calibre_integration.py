@@ -11,7 +11,7 @@ import tempfile
 import unittest
 import zipfile
 
-from build import build
+from build import adapter_binary_name, adapter_platform_key, build
 from remarkable_tools.inventory.calibre import find_tool
 from remarkable_tools.inventory.cli import main
 
@@ -22,6 +22,14 @@ def run(tool, *args, environment):
 
 
 class BuildTests(unittest.TestCase):
+    def test_windows_adapter_platform_and_executable_name(self):
+        from unittest.mock import patch
+        with patch('build.platform.system', return_value='Windows'), \
+                patch('build.platform.machine', return_value='AMD64'):
+            key = adapter_platform_key()
+        self.assertEqual(key, 'windows-x86_64')
+        self.assertEqual(adapter_binary_name(key), 'remarkable-cloud-tagger.exe')
+
     @unittest.skipUnless(shutil.which('cargo'), 'Rust/Cargo nicht installiert')
     def test_reproducible_plugin_archives(self):
         with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
@@ -42,8 +50,8 @@ class BuildTests(unittest.TestCase):
                         cloud_name = next(name for name in plugin_members
                                           if 'remarkable_cloud_driver' in name)
                         with zipfile.ZipFile(io.BytesIO(archive.read(cloud_name))) as cloud:
-                            from build import adapter_platform_key
-                            adapter = f'bin/{adapter_platform_key()}/remarkable-cloud-tagger'
+                            key = adapter_platform_key()
+                            adapter = f'bin/{key}/{adapter_binary_name(key)}'
                             self.assertIn(adapter, cloud.namelist())
                     else:
                         self.assertIn('__init__.py', archive.namelist())
@@ -51,8 +59,8 @@ class BuildTests(unittest.TestCase):
                         self.assertIn('core/export.py', archive.namelist())
                         self.assertIn('core/cloud_book_sync.py', archive.namelist())
                     if 'remarkable_cloud_driver' in path.name:
-                        from build import adapter_platform_key
-                        member = f'bin/{adapter_platform_key()}/remarkable-cloud-tagger'
+                        key = adapter_platform_key()
+                        member = f'bin/{key}/{adapter_binary_name(key)}'
                         self.assertIn(member, archive.namelist())
                         self.assertTrue(archive.read(member))
                         self.assertTrue((archive.getinfo(member).external_attr >> 16) & 0o111)

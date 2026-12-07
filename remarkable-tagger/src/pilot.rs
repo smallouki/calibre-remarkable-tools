@@ -2,14 +2,14 @@
 use crate::inventory::scoped_book;
 use rmapi::platform::native::{NativeBody, NativePlatform};
 use rmapi::platform::Platform;
+use crate::private_file;
 use rmapi::DocumentOptions;
 use rmapi::{BodyKind, Client, Destination, DocumentBody, FolderRef, ItemId, ListedItem, Parent};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 const FOLDER: &str = "Calibre-Sync-Test";
@@ -119,11 +119,7 @@ pub async fn upload(
 
     // An uncertain response must not trigger a retry with a new Cloud ID.
     let receipt_path = input.with_extension(format!("{}.pilot-upload.jsonl", kind.extension()));
-    let mut receipt = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(receipt_path)?;
+    let mut receipt = private_file::create_new(&receipt_path)?;
     writeln!(
         receipt,
         "{}",

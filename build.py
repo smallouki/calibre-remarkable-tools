@@ -38,7 +38,13 @@ def adapter_platform_key(system=None, machine=None):
             return 'linux-x86_64'
         if machine in {'arm64', 'aarch64'}:
             return 'linux-aarch64'
+    if system == 'Windows' and machine in {'x86_64', 'amd64'}:
+        return 'windows-x86_64'
     raise RuntimeError(f'Kein gebündelter Cloud-Adapter für {system}/{machine}.')
+
+
+def adapter_binary_name(platform_key):
+    return 'remarkable-cloud-tagger.exe' if platform_key.startswith('windows-') else 'remarkable-cloud-tagger'
 
 
 def build_cloud_adapter():
@@ -52,7 +58,8 @@ def build_cloud_adapter():
     )
     if result.returncode:
         raise RuntimeError('Cloud-Adapter konnte nicht gebaut werden:\n' + result.stderr[-5000:])
-    binary = ROOT / 'remarkable-tagger' / 'target' / 'release' / 'remarkable-cloud-tagger'
+    binary_name = adapter_binary_name(adapter_platform_key())
+    binary = ROOT / 'remarkable-tagger' / 'target' / 'release' / binary_name
     if not binary.is_file():
         raise RuntimeError(f'Cargo-Build hat den Adapter nicht erzeugt: {binary}')
     return binary, adapter_platform_key()
@@ -69,7 +76,7 @@ def build(dist=ROOT / 'dist'):
         files = {path.name: path for pattern in ('*.py', 'plugin-import-name-*.txt')
                  for path in source.glob(pattern)}
         if folder == 'drivers/cloud':
-            files[f'bin/{adapter_key}/remarkable-cloud-tagger'] = adapter_binary
+            files[f'bin/{adapter_key}/{adapter_binary_name(adapter_key)}'] = adapter_binary
         if folder in {'smart-export', 'drivers/cloud'}:
             core = ROOT / 'remarkable_tools' / 'core'
             modules = ['__init__.py', 'cloud_folders.py']

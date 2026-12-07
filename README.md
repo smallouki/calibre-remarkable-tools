@@ -9,13 +9,13 @@ Calibre plugins for local reMarkable export and scoped Cloud access. The Cloud p
 | Paper Pro folder driver | 0.1.0 | Virtual device, EPUB/PDF |
 | Paper Pro Move folder driver | 0.1.0 | Virtual device, EPUB/PDF |
 | reMarkable Smart Export | 0.1.33 | EPUB-first export, offline help, Cloud sync, duplicate review, device-format column and opt-in automatic tag additions |
-| reMarkable Cloud | 0.2.28 | Calibre-owned account onboarding, bundled Cloud adapter, device view, original EPUB/PDF download, upload and recoverable trash |
+| reMarkable Cloud | 0.2.29 | Calibre-owned account onboarding, bundled Cloud adapter, device view, original EPUB/PDF download, upload and recoverable trash |
 
-Minimum declared Calibre version is 9.18.0. The local export plugins declare macOS, Linux and Windows. The Cloud driver declares macOS and Linux and is verified on macOS.
+Minimum declared Calibre version is 9.18.0. The local export plugins declare macOS, Linux and Windows. The Cloud driver declares macOS, Linux and Windows; live Calibre verification is currently on macOS, while Linux and Windows package builds run in GitHub Actions.
 
 ## Installation
 
-Prebuilt bundles for Calibre users are published on the [GitHub Releases page](https://github.com/smallouki/calibre-remarkable-tools/releases). Download the bundle matching the computer running Calibre (`macos-arm64` for Apple Silicon or `linux-x86_64` for 64-bit Linux), extract it, and install the Cloud driver and Smart Export plugin ZIPs from its `plugins/` directory. No Rust toolchain is needed on the Calibre computer.
+Prebuilt bundles for Calibre users are published on the [GitHub Releases page](https://github.com/smallouki/calibre-remarkable-tools/releases). Download the bundle matching the computer running Calibre (`macos-arm64` for Apple Silicon, `linux-x86_64` for 64-bit Linux, or `windows-x86_64` for 64-bit Windows), extract it, and install the Cloud driver and Smart Export plugin ZIPs from its `plugins/` directory. No Rust toolchain is needed on the Calibre computer.
 
 1. Download and extract the platform-matching bundle from GitHub Releases.
 2. In Calibre, open Preferences → Plugins → Load plugin from file. Install `remarkable_cloud_driver_*.zip` and `remarkable_smart_export_*.zip` from the extracted `plugins/` directory, then restart Calibre.
@@ -117,7 +117,7 @@ Unit tests use the Python standard library. Building the Cloud ZIP additionally 
 
 GitLab CI runs the Python suite, compares two independent Linux builds byte for byte and publishes the four plugin ZIPs plus the single-download bundle as job artifacts. Calibre integration tests skip on runners without Calibre. ZIP entries use fixed timestamps and permissions. The Smart Export ZIP embeds the common export policy.
 
-GitHub Actions runs the unit suite, builds reproducible macOS ARM64 and Linux x86_64 bundles, and exposes each bundle as a downloadable workflow artifact for 30 days. Pushing a `calibre-*` tag runs the same checks and publishes both bundles as persistent assets on the matching GitHub Release.
+GitHub Actions runs the unit suite, builds reproducible macOS ARM64, Linux x86_64 and Windows x86_64 bundles, and exposes each bundle as a downloadable workflow artifact for 30 days. Pushing a `calibre-*` tag runs the same checks and publishes all three bundles as persistent assets on the matching GitHub Release.
 
 ## Library Inventory
 

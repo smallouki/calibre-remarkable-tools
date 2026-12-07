@@ -5,12 +5,12 @@ use rmapi::library::{Entry, Folder, Handles, Library, LibraryOptions, Place, Syn
 use rmapi::platform::native::NativeBody;
 use rmapi::platform::Platform;
 use rmapi::{BodyKind, Client, ClientFiles, ItemId, ItemRef, OnConflict};
+use crate::private_file;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 fn collect_documents<'a, P: Platform>(
@@ -72,7 +72,7 @@ fn fragment(annotation: &Value) -> Result<HighlightFragment, Box<dyn Error>> {
 }
 
 fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn Error>> {
-    let mut output = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut output = private_file::create_new(path)?;
     serde_json::to_writer(&mut output, report)?;
     output.write_all(b"\n")?;
     output.sync_all()?;

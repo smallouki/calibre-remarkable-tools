@@ -4,12 +4,11 @@ use rmapi::library::{
 };
 use rmapi::platform::native::NativePlatform;
 use rmapi::{BodyKind, Client, ItemId};
+use crate::private_file;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 struct SelectedDocument {
@@ -149,11 +148,7 @@ pub async fn run(
     let receipt = json!({"schema_version": 1, "folder_id": selected_folder.to_string(),
                          "documents": receipt_rows});
     let bytes = serde_json::to_vec_pretty(&receipt)?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(report_path)?;
+    let mut output = private_file::create_new(report_path)?;
     output.write_all(&bytes)?;
     output.sync_all()?;
     Ok(receipt)

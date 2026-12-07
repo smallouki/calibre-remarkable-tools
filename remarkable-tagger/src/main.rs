@@ -12,6 +12,7 @@ mod selected_upload;
 mod trash_selected;
 mod reading_state;
 mod reading_state_apply;
+mod private_file;
 
 use rmapi::library::{Entry, Handles, Library, LibraryOptions, Location, Place, SyncOptions, Top};
 use rmapi::platform::native::NativePlatform;
@@ -21,8 +22,6 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 // Verified from the original one-document test. Never discover target by name alone.
@@ -418,7 +417,7 @@ async fn register_device_token(output: PathBuf) -> Result<bool, Box<dyn Error>> 
 }
 
 fn save_device_token(output: &PathBuf, token: &str) -> Result<(), Box<dyn Error>> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(output)?;
+    let mut file = private_file::create_new(output)?;
     file.write_all(token.as_bytes())?;
     file.sync_all()?;
     Ok(())
@@ -1071,6 +1070,7 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
 mod registration_tests {
     use super::save_device_token;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1081,6 +1081,7 @@ mod registration_tests {
         let path = std::env::temp_dir().join(format!("remarkable-device-token-{nonce}"));
         save_device_token(&path, "test-token").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "test-token");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(save_device_token(&path, "replacement-token").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "test-token");

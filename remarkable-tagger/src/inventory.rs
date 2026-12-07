@@ -2,12 +2,11 @@
 use rmapi::files::{FileRole, Tags};
 use rmapi::platform::native::NativePlatform;
 use rmapi::{BodyKind, Client, DocumentKind, DocumentRef, ItemId, ListedItemWithContent, Parent};
+use crate::private_file;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -265,13 +264,7 @@ pub async fn run(
         }
         report["body_hash_unavailable_count"] = json!(unavailable);
     }
-    let mut file = BufWriter::new(
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(output)?,
-    );
+    let mut file = BufWriter::new(private_file::create_new(output)?);
     serde_json::to_writer(&mut file, &report)?;
     writeln!(file)?;
     file.flush()?;

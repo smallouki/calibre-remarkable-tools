@@ -26,9 +26,9 @@ class RemarkableCloud(DevicePlugin):
     description = ('reMarkable Cloud-Bücher anzeigen, kopieren und ausgewählte Bücher in den '
                    'reMarkable-Papierkorb verschieben.')
     author = 'OpenAI'
-    version = (0, 2, 28)
+    version = (0, 2, 29)
     minimum_calibre_version = (9, 18, 0)
-    supported_platforms = ['osx', 'linux']
+    supported_platforms = ['osx', 'linux', 'windows']
     # Cloud presence is reported by detect_managed_devices(), not by USB scan.
     MANAGES_DEVICE_PRESENCE = True
     FORMATS = ['epub', 'pdf']
@@ -53,7 +53,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_job = None
         self._inventory_result = None
         self._inventory_error = None
-        self._trace('plugin_instance_initialized', version='0.2.28')
+        self._trace('plugin_instance_initialized', version='0.2.29')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""

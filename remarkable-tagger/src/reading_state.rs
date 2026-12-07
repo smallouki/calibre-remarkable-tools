@@ -2,12 +2,12 @@
 use rmapi::library::{Document, Entry, Folder, Handles, HighlightSource, Library, LibraryOptions, Place, SyncOptions, Top};
 use rmapi::platform::native::NativePlatform;
 use rmapi::{BodyKind, Client, ItemId};
+use crate::private_file;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 fn collect_documents<'a>(
@@ -138,7 +138,7 @@ pub async fn run(
         "folder_id": folder_id.to_string(),
         "documents": documents,
     });
-    let mut output = OpenOptions::new().write(true).create_new(true).mode(0o600).open(output_path)?;
+    let mut output = private_file::create_new(output_path)?;
     serde_json::to_writer(&mut output, &report)?;
     output.write_all(b"\n")?;
     output.sync_all()?;

@@ -33,7 +33,15 @@ def adapter_platform_key():
             return 'linux-x86_64'
         if machine in {'arm64', 'aarch64'}:
             return 'linux-aarch64'
+    if os.name == 'nt' and platform.system() == 'Windows':
+        if machine in {'x86_64', 'amd64'}:
+            return 'windows-x86_64'
     return None
+
+
+def adapter_binary_name(platform_key=None):
+    platform_key = platform_key or adapter_platform_key()
+    return 'remarkable-cloud-tagger.exe' if platform_key and platform_key.startswith('windows-') else 'remarkable-cloud-tagger'
 
 
 @lru_cache(maxsize=4)
@@ -42,7 +50,8 @@ def bundled_adapter_path(plugin_archive=None):
     platform_key = adapter_platform_key()
     if platform_key is None:
         return None
-    resource = f'bin/{platform_key}/remarkable-cloud-tagger'
+    binary_name = adapter_binary_name(platform_key)
+    resource = f'bin/{platform_key}/{binary_name}'
     try:
         payload = pkgutil.get_data(__package__, resource)
     except (ImportError, OSError, ValueError):
@@ -59,7 +68,7 @@ def bundled_adapter_path(plugin_archive=None):
         return None
 
     target_dir = token_file_path().parent / 'adapter'
-    target = target_dir / 'remarkable-cloud-tagger'
+    target = target_dir / binary_name
     digest = hashlib.sha256(payload).digest()
     try:
         if target.is_file() and hashlib.sha256(target.read_bytes()).digest() == digest:
@@ -71,7 +80,8 @@ def bundled_adapter_path(plugin_archive=None):
     temporary = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
     try:
         temporary.write_bytes(payload)
-        os.chmod(temporary, 0o700)
+        if os.name != 'nt':
+            os.chmod(temporary, 0o700)
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -88,7 +98,8 @@ def resolve_adapter_executable(legacy_path=None, plugin_archive=None):
         return bundled
     if legacy_path:
         candidate = Path(legacy_path).expanduser()
-        if candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+        executable = candidate.suffix.lower() == '.exe' if os.name == 'nt' else os.access(candidate, os.X_OK)
+        if candidate.is_absolute() and candidate.is_file() and executable:
             return candidate
     return None
 

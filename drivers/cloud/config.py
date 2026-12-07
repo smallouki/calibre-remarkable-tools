@@ -228,7 +228,8 @@ class ConfigWidget(QWidget):
                 if backup is not None and backup.exists():
                     backup.replace(final)
                 raise
-            os.chmod(final, 0o600)
+            if os.name != 'nt':
+                os.chmod(final, 0o600)
         except (OSError, ValueError, TypeError) as error:
             pending.unlink(missing_ok=True)
             error_dialog(self, 'reMarkable-Anmeldung', str(error), show=True)

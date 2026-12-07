@@ -1,11 +1,11 @@
 //! Download the original body of one revision from a configured Cloud folder.
 use crate::inventory::scoped_book;
+use crate::private_file;
 use rmapi::platform::Platform;
 use rmapi::{Client, ItemId};
 use std::error::Error;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use serde_json::{json, Value};
 
@@ -104,7 +104,7 @@ pub async fn run_batch<P: Platform>(
         io::stdout().flush()?;
     }
     let result = json!({"schema_version": 1, "folder_id": folder.to_string(), "documents": results});
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(report)?;
+    let mut file = private_file::create_new(report)?;
     serde_json::to_writer(&mut file, &result)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
@@ -113,11 +113,7 @@ pub async fn run_batch<P: Platform>(
 
 fn publish(output: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = output.with_file_name(format!(".remarkable-download-{}", ItemId::mint()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
+    let mut file = private_file::create_new(&temporary)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| fs::hard_link(&temporary, output));
@@ -137,6 +133,7 @@ mod tests {
     };
     use rmapi::testing::{client_options, CloudOptions, FakeCloud};
     use rmapi::{DeviceToken, Parent};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
@@ -424,6 +421,7 @@ mod tests {
         let result = (|| {
             publish(&output, b"source bytes")?;
             assert_eq!(fs::read(&output)?, b"source bytes");
+            #[cfg(unix)]
             assert_eq!(output.metadata()?.permissions().mode() & 0o777, 0o600);
             assert_eq!(
                 publish(&output, b"different").unwrap_err().kind(),
