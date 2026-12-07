@@ -15,8 +15,8 @@ jobs:
     name: Python tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - run: python3 -B -m unittest discover -s tests -v
@@ -39,8 +39,8 @@ jobs:
             python: python
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - uses: dtolnay/rust-toolchain@stable
@@ -52,7 +52,7 @@ jobs:
           ${{ matrix.python }} -B build.py --output-dir dist-verification
           ${{ matrix.python }} -B tools/verify_builds.py dist dist-verification
       - name: Upload installable bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: calibre-bundle-${{ matrix.platform }}
           path: dist/remarkable_tools_calibre_*.zip
@@ -67,13 +67,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           pattern: calibre-bundle-*
           path: release-assets
           merge-multiple: true
       - name: Create release with installable bundles
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Calibre tools ${{ github.ref_name }}
           files: release-assets/*.zip
