@@ -172,6 +172,7 @@ class FakeDeviceManager:
         self.connection_done = Event()
 
     def create_job(self, func, done, description, args=None, kwargs=None):
+        check(callable(done), 'Cloud connection job has no completion callback')
         self.connection_jobs.append(description)
         func(*(args or ()), **(kwargs or {}))
 

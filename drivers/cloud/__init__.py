@@ -25,7 +25,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 12)
+    version = (0, 2, 13)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -51,7 +51,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_result = None
         self._inventory_error = None
         self._connect_job_scheduled = False
-        self._trace('plugin_instance_initialized', version='0.2.12')
+        self._trace('plugin_instance_initialized', version='0.2.13')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -262,14 +262,24 @@ class RemarkableCloud(DevicePlugin):
         try:
             device_manager.create_job(
                 connect,
-                None,
+                lambda _job: None,
                 description='reMarkable Cloud: Gerät verbinden',
             )
             self._trace('device_connect_queued')
         except Exception as error:
             with self._inventory_lock:
                 self._connect_job_scheduled = False
-            self._trace('device_connect_schedule_failed', error_type=type(error).__name__)
+            message = str(error)[:500]
+            self._trace('device_connect_schedule_failed', error_type=type(error).__name__,
+                        error=message)
+            try:
+                device_manager.open_feedback_msg(
+                    self.get_gui_name(),
+                    f'Calibre konnte reMarkable Cloud nicht verbinden: {message}',
+                )
+            except Exception as feedback_error:
+                self._trace('device_connect_feedback_failed',
+                            error_type=type(feedback_error).__name__)
 
     def load_inventory_job(self, adapter):
         """Wait for the startup inventory job without issuing a duplicate read."""
