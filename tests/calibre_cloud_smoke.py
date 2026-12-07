@@ -141,7 +141,12 @@ class FakeThreadedJob:
 
     def run(self):
         try:
-            self.result = self._func(*self._args, **self._kwargs)
+            self.result = self._func(*self._args, **{
+                **self._kwargs,
+                'notifications': object(),
+                'abort': self.abort,
+                'log': object(),
+            })
         except Exception as error:
             self.failed = True
             self.exception = error

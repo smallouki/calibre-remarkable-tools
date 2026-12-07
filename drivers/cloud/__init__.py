@@ -25,7 +25,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 9)
+    version = (0, 2, 10)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -50,7 +50,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_job = None
         self._inventory_result = None
         self._inventory_error = None
-        self._trace('plugin_instance_initialized', version='0.2.9')
+        self._trace('plugin_instance_initialized', version='0.2.10')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -221,10 +221,13 @@ class RemarkableCloud(DevicePlugin):
                                              if job.failed else None)
             completed.set()
 
+        def inventory_task(**_job_context):
+            return adapter.inventory()
+
         job = ThreadedJob(
             'reMarkable Cloud',
             'reMarkable Cloud: Cloud-Inventar laden',
-            adapter.inventory,
+            inventory_task,
             (),
             {},
             callback=finished,
