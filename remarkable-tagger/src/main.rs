@@ -9,25 +9,35 @@ mod fetch_book;
 mod pilot;
 mod tag_batch;
 mod selected_upload;
+mod trash_selected;
+mod reading_state;
+mod reading_state_apply;
 
 use rmapi::library::{Entry, Handles, Library, LibraryOptions, Location, Place, SyncOptions, Top};
 use rmapi::platform::native::NativePlatform;
-use rmapi::{Client, ClientOptions, DeviceToken, ItemId};
+use rmapi::{Client, ClientOptions, ConnectCode, DeviceToken, ItemId, RegisterOptions};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::error::Error;
 use std::fs;
+use std::io::{self, Read, Write};
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 // Verified from the original one-document test. Never discover target by name alone.
 const BUECHER_ID: &str = "119ae160-f9ea-43e8-83df-3724a57fc352";
 const USAGE: &str = "Verwendung:
   cargo run -- pilot-folder [--apply]
+  cargo run -- register --output TOKEN_DATEI --code-stdin
   cargo run -- pilot-upload --folder-id UUID --input DATEI [--apply]
   cargo run -- pilot-tags --folder-id UUID --id UUID --revision SHA256 --tags-json JSON [--apply]
   cargo run -- fetch-book --folder-id UUID --id UUID --revision SHA256 --output DATEI
   cargo run -- fetch-batch --folder-id UUID --manifest DATEI --report DATEI
   cargo run -- upload-selected --folder-id UUID --input DATEI --name NAME --metadata JSON
+  cargo run -- trash-selected --folder-id UUID --manifest DATEI --report DATEI
+  cargo run -- reading-state --folder-id UUID --manifest DATEI --output DATEI
+  cargo run -- apply-reading-state --folder-id UUID --manifest DATEI --report DATEI [--apply]
   cargo run -- tag --path '/Bücher/Moby Dick' --tags Buch,Pro,Move,Literatur [--apply]
   cargo run -- tag --id UUID --tags Buch,Pro,Move,Literatur [--apply]
   cargo run -- flatten [--rename-conflicts] [--apply]
@@ -66,6 +76,7 @@ struct TagArgs {
 }
 
 enum Command {
+    Register { output: PathBuf },
     Tag(TagArgs),
     Flatten { apply: bool, rename_conflicts: bool },
     ImportTags { csv_path: PathBuf, apply: bool },
@@ -74,6 +85,9 @@ enum Command {
     FetchBook { folder: ItemId, document: ItemId, revision: String, output: PathBuf },
     FetchBatch { folder: ItemId, manifest: PathBuf, report: PathBuf },
     UploadSelected { folder: ItemId, input: PathBuf, name: String, metadata: String },
+    TrashSelected { folder: ItemId, manifest: PathBuf, report: PathBuf },
+    ReadingState { folder: ItemId, manifest: PathBuf, output: PathBuf },
+    ApplyReadingState { folder: ItemId, manifest: PathBuf, report: PathBuf, apply: bool },
     PilotFolder { apply: bool },
     PilotUpload { folder: ItemId, input: PathBuf, apply: bool },
     PilotTags { folder: ItemId, document: ItemId, revision: String, tags: Vec<String>, apply: bool },
@@ -171,6 +185,14 @@ fn parse_cli() -> Result<Option<Command>, Box<dyn Error>> {
             }
             Ok(Some(Command::Inventory { output: PathBuf::from(output), folder, body_hashes }))
         }
+        Some("register") => {
+            let raw: Vec<String> = args.collect();
+            match raw.as_slice() {
+                [out, path, input] if out == "--output" && input == "--code-stdin" =>
+                    Ok(Some(Command::Register { output: PathBuf::from(path) })),
+                _ => Err("Verwendung: register --output TOKEN_DATEI --code-stdin".into()),
+            }
+        }
         Some("pilot-folder") => {
             let raw: Vec<String> = args.collect();
             match raw.as_slice() {
@@ -249,6 +271,40 @@ fn parse_cli() -> Result<Option<Command>, Box<dyn Error>> {
                 _ => Err("Verwendung: fetch-batch --folder-id UUID --manifest DATEI --report DATEI".into()),
             }
         }
+        Some("reading-state") => {
+            let raw: Vec<String> = args.collect();
+            match raw.as_slice() {
+                [folder, folder_id, manifest, input, output, path]
+                    if folder == "--folder-id" && manifest == "--manifest" && output == "--output" =>
+                    Ok(Some(Command::ReadingState { folder: ItemId::parse(folder_id)?,
+                        manifest: PathBuf::from(input), output: PathBuf::from(path) })),
+                _ => Err("Verwendung: reading-state --folder-id UUID --manifest DATEI --output DATEI".into()),
+            }
+        }
+        Some("apply-reading-state") => {
+            let mut folder = None;
+            let mut manifest = None;
+            let mut report = None;
+            let mut apply = false;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--folder-id" if folder.is_none() =>
+                        folder = Some(ItemId::parse(&args.next().ok_or("Ordner-ID fehlt")?)?),
+                    "--manifest" if manifest.is_none() => manifest = Some(PathBuf::from(
+                        args.next().ok_or("Manifestpfad fehlt")?)),
+                    "--report" if report.is_none() => report = Some(PathBuf::from(
+                        args.next().ok_or("Berichtspfad fehlt")?)),
+                    "--apply" if !apply => apply = true,
+                    "--help" | "-h" => { println!("{USAGE}"); return Ok(None); }
+                    _ => return Err(format!("Ungültiges apply-reading-state-Argument: {flag}").into()),
+                }
+            }
+            Ok(Some(Command::ApplyReadingState {
+                folder: folder.ok_or("--folder-id ist erforderlich")?,
+                manifest: manifest.ok_or("--manifest ist erforderlich")?,
+                report: report.ok_or("--report ist erforderlich")?, apply,
+            }))
+        }
         Some("upload-selected") => {
             let raw: Vec<String> = args.collect();
             match raw.as_slice() {
@@ -260,6 +316,19 @@ fn parse_cli() -> Result<Option<Command>, Box<dyn Error>> {
                         name: book_name.clone(), metadata: json.clone(),
                     })),
                 _ => Err("Verwendung: upload-selected --folder-id UUID --input DATEI --name NAME --metadata JSON".into()),
+            }
+        }
+        Some("trash-selected") => {
+            let raw: Vec<String> = args.collect();
+            match raw.as_slice() {
+                [folder, folder_id, manifest, input, report, output]
+                    if folder == "--folder-id" && manifest == "--manifest" && report == "--report" =>
+                    Ok(Some(Command::TrashSelected {
+                        folder: ItemId::parse(folder_id)?,
+                        manifest: PathBuf::from(input),
+                        report: PathBuf::from(output),
+                    })),
+                _ => Err("Verwendung: trash-selected --folder-id UUID --manifest DATEI --report DATEI".into()),
             }
         }
         Some("audit") => {
@@ -309,6 +378,17 @@ fn parse_cli() -> Result<Option<Command>, Box<dyn Error>> {
 }
 
 fn load_device_token() -> Result<DeviceToken, Box<dyn Error>> {
+    if let Some(path) = env::var_os("REMARKABLE_DEVICE_TOKEN_FILE") {
+        let token = fs::read_to_string(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "Kein Calibre-Gerätetoken gespeichert. Bitte in den reMarkable-Cloud-Einstellungen verbinden."
+                    .to_owned()
+            } else {
+                format!("Calibre-Gerätetoken kann nicht gelesen werden: {error}")
+            }
+        })?;
+        return Ok(DeviceToken::parse(token.trim().to_owned())?);
+    }
     let home = env::var("HOME")?;
     let token_path = PathBuf::from(home).join(".rmapi");
     let raw = fs::read_to_string(&token_path)
@@ -318,8 +398,30 @@ fn load_device_token() -> Result<DeviceToken, Box<dyn Error>> {
         .get("devicetoken")
         .and_then(|v| v.as_str())
         .filter(|value| !value.is_empty())
-        .ok_or("Kein gültiges devicetoken in ~/.rmapi gefunden")?;
+        .ok_or("Kein gültiges devicetoken für die eigenständige CLI gefunden")?;
     Ok(DeviceToken::parse(token.to_owned())?)
+}
+
+async fn register_device_token(output: PathBuf) -> Result<bool, Box<dyn Error>> {
+    if output.exists() {
+        return Err("Eine Calibre-Geräteanmeldung ist bereits gespeichert. Vor einer erneuten Anmeldung erst sichern oder entfernen.".into());
+    }
+    let mut code = String::new();
+    io::stdin().lock().read_to_string(&mut code)?;
+    let code = ConnectCode::parse(code.trim())?;
+    let token = DeviceToken::register(
+        &NativePlatform::default(), code, &ClientOptions::default(), &RegisterOptions::default(),
+    ).await.map_err(|_| "reMarkable hat den Verbindungscode abgelehnt oder die Anmeldung ist fehlgeschlagen")?;
+    save_device_token(&output, token.as_str())?;
+    println!("{{\"status\":\"registered\"}}");
+    Ok(true)
+}
+
+fn save_device_token(output: &PathBuf, token: &str) -> Result<(), Box<dyn Error>> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(output)?;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn resolve_path(library: &Library<NativePlatform>, path: &str) -> Result<ItemId, Box<dyn Error>> {
@@ -880,6 +982,10 @@ fn audit_one(library: &Library<NativePlatform>, id: ItemId) -> Result<(), Box<dy
 
 async fn run() -> Result<bool, Box<dyn Error>> {
     let Some(command) = parse_cli()? else { return Ok(true); };
+    let command = match command {
+        Command::Register { output } => return register_device_token(output).await,
+        other => other,
+    };
     let device = load_device_token()?;
     let api = Client::new(NativePlatform::default(), &device, &ClientOptions::default());
     let command = match command {
@@ -895,6 +1001,19 @@ async fn run() -> Result<bool, Box<dyn Error>> {
         }
         Command::UploadSelected { folder, input, name, metadata } => {
             selected_upload::run(&api, folder, &input, &name, &metadata).await?;
+            return Ok(true);
+        }
+        Command::TrashSelected { folder, manifest, report } => {
+            println!("{}", trash_selected::run(api, folder, &manifest, &report).await?);
+            return Ok(true);
+        }
+        Command::ReadingState { folder, manifest, output } => {
+            reading_state::run(api, folder, &manifest, &output).await?;
+            return Ok(true);
+        }
+        Command::ApplyReadingState { folder, manifest, report, apply } => {
+            let result = reading_state_apply::run(api, folder, &manifest, &report, apply).await?;
+            println!("{}", serde_json::to_string(&result)?);
             return Ok(true);
         }
         Command::PilotFolder { apply } => {
@@ -928,7 +1047,10 @@ async fn run() -> Result<bool, Box<dyn Error>> {
         Command::ImportTags { csv_path, apply } =>
             import_tags(&library, csv_path, apply).await?,
         Command::Audit { id } => audit_one(&library, id)?,
-        Command::Inventory { .. } | Command::FetchBook { .. } | Command::FetchBatch { .. } | Command::UploadSelected { .. } |
+        Command::Register { .. } | Command::Inventory { .. } | Command::FetchBook { .. } | Command::FetchBatch { .. } | Command::UploadSelected { .. } |
+        Command::TrashSelected { .. } |
+        Command::ReadingState { .. } |
+        Command::ApplyReadingState { .. } |
         Command::PilotFolder { .. } | Command::PilotUpload { .. } | Command::PilotTags { .. } |
         Command::ApplyTagPlan { .. } =>
             unreachable!("direct cloud commands handled without library sync"),
@@ -943,4 +1065,25 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
     } else {
         std::process::ExitCode::from(2)
     })
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::save_device_token;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn token_file_is_private_and_never_overwritten() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("remarkable-device-token-{nonce}"));
+        save_device_token(&path, "test-token").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "test-token");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(save_device_token(&path, "replacement-token").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "test-token");
+        fs::remove_file(PathBuf::from(path)).unwrap();
+    }
 }

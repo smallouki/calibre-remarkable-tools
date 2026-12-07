@@ -7,6 +7,8 @@ from typing import Optional
 from calibre.ebooks.metadata.book.base import Metadata
 from calibre.ebooks.metadata.meta import get_metadata
 
+from .core.format_hash import format_sha256
+
 
 @dataclass(frozen=True)
 class CloudImportItem:
@@ -66,7 +68,7 @@ def _identifiers_conflict(database, book_id, metadata):
                for key, value in incoming.items())
 
 
-def plan_cloud_imports(database, inventory, source_files, already_linked=(), reserved_book_ids=(),
+def plan_cloud_imports(database, inventory, source_files, already_linked=(), reserved_book_formats=(),
                        expected_folder_id=None, skipped_cloud_ids=()):
     """Parse downloaded active books and classify them without library writes."""
     if inventory.get('schema_version') != 1 or inventory.get('unreadable_count') != 0 \
@@ -81,8 +83,20 @@ def plan_cloud_imports(database, inventory, source_files, already_linked=(), res
     if not skipped <= active_unlinked:
         raise ValueError('Übersprungene Cloud-IDs gehören nicht zu aktiven, offenen Büchern.')
     result = []
-    claimed = set(reserved_book_ids)
+    claimed = {(book_id, book_format.lower()) for book_id, book_format in reserved_book_formats}
     claimed_new_identities = set()
+    local_file_matches = {}
+    for book_id in database.all_book_ids():
+        for existing_format in database.formats(book_id) or ():
+            existing_format = str(existing_format).lower()
+            if existing_format not in {'epub', 'pdf'}:
+                continue
+            try:
+                digest = format_sha256(database, book_id, existing_format)
+            except (OSError, ValueError, KeyError):
+                continue
+            if digest:
+                local_file_matches.setdefault((existing_format, str(digest)), set()).add(book_id)
     for document in inventory['documents']:
         if (document.get('scope') != 'active' or document.get('format') not in {'epub', 'pdf'}
                 or document.get('cloud_id') in linked):
@@ -90,11 +104,13 @@ def plan_cloud_imports(database, inventory, source_files, already_linked=(), res
         cloud_id = document['cloud_id']
         cloud_hash = document.get('original_body_sha256')
         if cloud_id in skipped:
-            if not document.get('cloud_revision') or not cloud_hash:
+            if not document.get('cloud_revision'):
                 raise ValueError(f'Cloud-Inventar für übersprungenes Buch ist unvollständig: {document.get("name")}')
+            metadata = _cloud_metadata(document)
+            candidates = tuple(sorted(database.find_identical_books(metadata)))
             result.append(CloudImportItem(
-                cloud_id, document['cloud_revision'], cloud_hash, document['format'].upper(),
-                None, _cloud_metadata(document), 'review', (),
+                cloud_id, document['cloud_revision'], cloud_hash or '', document['format'].upper(),
+                None, metadata, 'review', candidates,
                 'Abruf übersprungen; Buch muss später manuell geprüft werden.',
             ))
             continue
@@ -111,6 +127,26 @@ def plan_cloud_imports(database, inventory, source_files, already_linked=(), res
                                           'Buchmetadaten reichen für einen sicheren Import nicht aus.'))
             continue
 
+        exact_matches = tuple(sorted(local_file_matches.get((book_format.lower(), cloud_hash), ())))
+        if exact_matches:
+            available = tuple(book_id for book_id in exact_matches
+                              if (book_id, book_format.lower()) not in claimed)
+            if len(available) == 1 and len(exact_matches) == 1:
+                book_id = available[0]
+                claimed.add((book_id, book_format.lower()))
+                result.append(CloudImportItem(
+                    cloud_id, document['cloud_revision'], cloud_hash, book_format,
+                    path, metadata, 'link', (book_id,),
+                    'Die Calibre-Datei ist bytegleich mit der geladenen Cloud-Revision.',
+                ))
+                continue
+            result.append(CloudImportItem(
+                cloud_id, document['cloud_revision'], cloud_hash, book_format,
+                path, metadata, 'review', exact_matches,
+                'Mehrere identische Calibre-Dateien oder eine bereits belegte Format-Zuordnung.',
+            ))
+            continue
+
         candidates = tuple(sorted(database.find_identical_books(metadata)))
         if len(candidates) > 1:
             outcome, reason = 'review', 'Mehrere Calibre-Bücher passen zu Titel und Autor.'
@@ -124,24 +160,25 @@ def plan_cloud_imports(database, inventory, source_files, already_linked=(), res
                 claimed_new_identities.add(identity)
         else:
             book_id = candidates[0]
+            target = (book_id, book_format.lower())
             formats = {fmt.lower() for fmt in database.formats(book_id)}
-            if book_id in claimed:
-                outcome, reason = 'review', 'Mehrere Cloud-Dokumente würden dasselbe Calibre-Buch belegen.'
+            if target in claimed:
+                outcome, reason = 'review', 'Mehrere Cloud-Dokumente würden dasselbe Calibre-Format belegen.'
             elif book_format.lower() in formats:
                 try:
-                    same_file = database.format_hash(book_id, book_format) == cloud_hash
+                    same_file = format_sha256(database, book_id, book_format) == cloud_hash
                 except (OSError, ValueError):
                     same_file = False
                 if same_file:
                     outcome, reason = 'link', 'Calibre-Datei und Cloud-Datei sind identisch.'
-                    claimed.add(book_id)
+                    claimed.add(target)
                 else:
                     outcome, reason = 'review', 'Das vorhandene Calibre-Format ist verschieden und bleibt erhalten.'
             elif _identifiers_conflict(database, book_id, metadata):
                 outcome, reason = 'review', 'Bibliografische Kennungen widersprechen sich.'
             else:
                 outcome, reason = 'add_format', 'Eindeutiger Calibre-Treffer ohne dieses Format.'
-                claimed.add(book_id)
+                claimed.add(target)
         result.append(CloudImportItem(cloud_id, document['cloud_revision'], cloud_hash,
                                       book_format, path, metadata, outcome, candidates, reason))
     return tuple(result)
@@ -149,10 +186,14 @@ def plan_cloud_imports(database, inventory, source_files, already_linked=(), res
 
 def apply_cloud_imports(database, plan):
     """Apply only planned imports and format additions; never replace a format."""
-    actionable = [item for item in plan if item.outcome in {'import', 'add_format'}]
     # Revalidate every target and duplicate decision before the first write.
     for item in plan:
         if item.outcome == 'review':
+            continue
+        if item.outcome == 'manual_link':
+            if (len(item.candidate_book_ids) != 1 or not database.has_id(item.candidate_book_ids[0])
+                    or not item.cloud_revision or not item.cloud_sha256):
+                raise ValueError(f'Manuelle Zuordnung ist nicht mehr gültig: {item.metadata.title}')
             continue
         if item.path is None:
             raise ValueError(f'Quelldatei fehlt für den geplanten Import: {item.metadata.title}')
@@ -160,13 +201,22 @@ def apply_cloud_imports(database, plan):
             raise ValueError(f'Quelldatei seit der Vorschau geändert: {item.metadata.title}')
         candidates = tuple(sorted(database.find_identical_books(item.metadata)))
         if item.outcome == 'link':
-            if candidates != item.candidate_book_ids or len(candidates) != 1:
+            if (len(item.candidate_book_ids) != 1
+                    or not database.has_id(item.candidate_book_ids[0])):
                 raise ValueError(f'Calibre-Link seit der Vorschau geändert: {item.metadata.title}')
-            if database.format_hash(candidates[0], item.book_format) != item.cloud_sha256:
+            if format_sha256(database, item.candidate_book_ids[0], item.book_format) != item.cloud_sha256:
                 raise ValueError(f'Calibre-Datei seit der Vorschau geändert: {item.metadata.title}')
             continue
-        if item.outcome == 'import' and candidates:
-            raise ValueError(f'Calibre-Bestand seit der Vorschau geändert: {item.metadata.title}')
+        if item.outcome == 'import':
+            if candidates != item.candidate_book_ids or candidates:
+                raise ValueError(f'Calibre-Bestand seit der Vorschau geändert: {item.metadata.title}')
+        if item.outcome == 'manual_add_format':
+            if (len(item.candidate_book_ids) != 1
+                    or not database.has_id(item.candidate_book_ids[0])
+                    or item.book_format.lower() in {
+                        fmt.lower() for fmt in database.formats(item.candidate_book_ids[0])
+                    }):
+                raise ValueError(f'Manuelle Format-Zuordnung ist nicht mehr gültig: {item.metadata.title}')
         if item.outcome == 'add_format':
             if candidates != item.candidate_book_ids or len(candidates) != 1:
                 raise ValueError(f'Calibre-Zuordnung seit der Vorschau geändert: {item.metadata.title}')
@@ -177,18 +227,19 @@ def apply_cloud_imports(database, plan):
     imported = []
     added_formats = []
     for item in plan:
-        if item.outcome == 'link':
+        if item.outcome in {'link', 'manual_link'}:
             book_id = item.candidate_book_ids[0]
-        elif item.outcome == 'import':
+        elif item.outcome in {'import', 'manual_import'}:
             ids, duplicates = database.add_books(
                 [(item.metadata, {item.book_format: str(item.path)})],
-                add_duplicates=False, apply_import_tags=False, run_hooks=False,
+                add_duplicates=item.outcome == 'manual_import',
+                apply_import_tags=False, run_hooks=False,
             )
             if duplicates or len(ids) != 1:
                 raise ValueError(f'Dublettenstatus änderte sich beim Import: {item.metadata.title}')
             book_id = ids[0]
             imported.append(book_id)
-        elif item.outcome == 'add_format':
+        elif item.outcome in {'add_format', 'manual_add_format'}:
             book_id = item.candidate_book_ids[0]
             if not database.add_format(book_id, item.book_format, str(item.path),
                                        replace=False, run_hooks=False):
@@ -197,12 +248,12 @@ def apply_cloud_imports(database, plan):
         else:
             continue
 
-        if item.outcome in {'import', 'add_format'}:
+        if item.outcome in {'import', 'manual_import', 'add_format', 'manual_add_format'}:
             local_tags = list(database.field_for('tags', book_id) or ())
             merged = list(dict.fromkeys([*local_tags, *(item.metadata.tags or ())]))
             if merged != local_tags:
                 database.set_field('tags', {book_id: merged})
-            if database.format_hash(book_id, item.book_format) != item.cloud_sha256:
+            if format_sha256(database, book_id, item.book_format) != item.cloud_sha256:
                 raise ValueError(f'Calibre hat die Quelldatei beim Import verändert: {item.metadata.title}')
         links.append({'cloud_id': item.cloud_id, 'cloud_revision': item.cloud_revision,
                       'cloud_sha256': item.cloud_sha256, 'book_id': book_id,

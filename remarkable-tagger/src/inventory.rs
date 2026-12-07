@@ -178,6 +178,9 @@ fn report(
                 row["authors"] = json!(content.book_info().authors);
                 row["size_bytes"] = json!(content.size_in_bytes().and_then(|size| size.parse::<u64>().ok()));
                 row["last_modified_ms"] = json!(metadata.last_modified());
+                row["last_opened_ms"] = json!(metadata.last_opened());
+                row["last_opened_index"] = json!(content.last_opened_page());
+                row["page_count"] = json!(content.page_count());
                 row["tags"] = json!(tags);
                 row["page_tags"] = json!(pages
                     .iter()

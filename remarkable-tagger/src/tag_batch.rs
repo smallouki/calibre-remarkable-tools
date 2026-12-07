@@ -2,7 +2,7 @@
 use rmapi::files::{DocumentContent, FileRole, Metadata, PageIdSeed, Tag, Tags};
 use rmapi::platform::Platform;
 use rmapi::raw::{Broadcast, ItemIndex, RootIndex, SchemaVersion};
-use rmapi::{Client, DocumentKind, ItemFile, ItemId, ItemKind, Parent};
+use rmapi::{BodyKind, Client, DocumentKind, ItemFile, ItemId, ItemKind, Parent};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -114,6 +114,16 @@ pub async fn run<P: Platform>(
             .role(FileRole::Content)
             .ok_or("Cloud-Dokumentinhalt fehlt")?
             .clone();
+        let expected_body = text(row, "sha256")?;
+        let body_role = match text(row, "format")? {
+            "epub" => FileRole::Body(BodyKind::Epub),
+            "pdf" => FileRole::Body(BodyKind::Pdf),
+            _ => return Err("Cloud-Dokument ist weder EPUB noch PDF".into()),
+        };
+        let actual_body = files.role(body_role).ok_or("Cloud-Originaldatei fehlt")?;
+        if actual_body.hash.to_string() != expected_body {
+            return Err("Cloud-Originaldatei hat sich seit der Zuordnung geändert".into());
+        }
         let (content, mut body) = read_content(client, &content_file).await?;
         let before = tag_set(&row["before"])?;
         let additions = tag_set(&row["add"])?;

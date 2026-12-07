@@ -23,10 +23,12 @@ python_tests:
 
 plugin_archives:
   stage: test
-  image: python:3.11-slim
+  image: rust:1.100-bookworm
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends python3
   script:
-    - python -B build.py --output-dir dist
-    - python -B build.py --output-dir dist-verification
+    - python3 -B build.py --output-dir dist
+    - python3 -B build.py --output-dir dist-verification
     - diff -r dist dist-verification
   artifacts:
     paths:

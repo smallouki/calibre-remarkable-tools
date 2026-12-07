@@ -10,6 +10,8 @@ from calibre.ebooks.metadata.book.base import Metadata
 from calibre_plugins.remarkable_smart_export.action import SmartExportAction
 from calibre_plugins.remarkable_smart_export.config import cloud_folders
 
+assert callable(SmartExportAction.make_job), 'Smart Export EPUB conversion must be exposed as an action method'
+
 
 def smoke(root):
     root_id = '00000000-0000-0000-0000-000000000001'
@@ -57,10 +59,11 @@ def smoke(root):
         job = SimpleNamespace(failed=True)
         convert.conversion_jobs = MagicMock()
         convert.conversion_jobs.__getitem__.return_value = ([], 'EPUB', 3)
-        with patch('calibre_plugins.remarkable_smart_export.action.question_dialog', return_value=True), \
+        with patch('calibre_plugins.remarkable_smart_export.action.ask_epub_decision', return_value='epub') as ask_epub, \
                 patch('calibre_plugins.remarkable_smart_export.action.error_dialog') as error_dialog:
             SmartExportAction.export(action)
             error_dialog.assert_not_called()
+        ask_epub.assert_called_once()
         action.make_job.assert_called_once_with(db, 3, 'mobi')
         assert [call.kwargs['specific_format'] for call in gui.sync_to_device.call_args_list] == ['epub', 'pdf']
         args = convert.queue_convert_jobs.call_args.args
@@ -68,6 +71,17 @@ def smoke(root):
         args[-1](job)
         convert.book_converted.assert_called_once_with(job)
         assert gui.sync_to_device.call_count == 2
+
+    gui.library_view.model().id.side_effect = [1, 2, 3]
+    db.new_api.formats.side_effect = [('EPUB', 'PDF'), ('PDF',), ('MOBI', 'PDF'), ()]
+    with patch('calibre_plugins.remarkable_smart_export.action.ask_epub_decision', return_value='pdf') as ask_epub, \
+            patch('calibre_plugins.remarkable_smart_export.action.error_dialog') as error_dialog:
+        SmartExportAction.export(action)
+        error_dialog.assert_not_called()
+    ask_epub.assert_called_once()
+    assert action.make_job.call_count == 1
+    assert gui.sync_to_device.call_count == 4
+    assert gui.sync_to_device.call_args.kwargs['specific_format'] == 'pdf'
 
 
 if __name__ == '__main__':

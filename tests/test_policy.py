@@ -22,3 +22,12 @@ class ExportPolicyTests(unittest.TestCase):
         for formats, expected in cases:
             with self.subTest(formats=formats):
                 self.assertEqual(policy.choose(formats, supported), expected)
+
+    def test_unexportable_reason_names_unsupported_format(self):
+        reason = policy.unexportable_reason({'TPZ'}, {'mobi', 'pdf', 'epub'})
+        self.assertIn('TPZ', reason)
+        self.assertIn('keine EPUB erzeugen', reason)
+        self.assertIn('EPUB oder PDF', reason)
+
+    def test_unexportable_reason_reports_missing_files(self):
+        self.assertIn('keine Buchdateien', policy.unexportable_reason(set(), {'epub', 'pdf'}))

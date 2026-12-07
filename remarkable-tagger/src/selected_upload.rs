@@ -31,7 +31,7 @@ pub async fn run(
     let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
     let author_refs: Vec<&str> = authors.iter().map(String::as_str).collect();
 
-    let listing = client.list_items().await.map_err(|_| "Cloud-Inventar nicht verfügbar")?;
+    let listing = client.list_items().await.map_err(|error| format!("Cloud-Inventar nicht verfügbar: {error}"))?;
     if !listing.unreadable().is_empty() { return Err("Cloud-Inventar unvollständig; Upload gestoppt".into()); }
     let folder = listing.items().iter().find_map(|row| match row {
         ListedItem::Folder { item, metadata, .. } if item.id() == folder_id && !metadata.deleted().unwrap_or(false) => Some(*item),
@@ -51,7 +51,9 @@ pub async fn run(
     };
     let created = client.create_document(
         name, DocumentBody::Given { body: &body, kind }, Destination::Folder(FolderRef::from(folder)), &options,
-    ).await.map_err(|_| "Upload-Ergebnis unklar. Vor einem erneuten Senden zuerst die Cloud-Geräteansicht aktualisieren.")?;
+    ).await.map_err(|error| format!(
+        "Upload-Ergebnis unklar: {error}. Vor einem erneuten Senden zuerst die Cloud-Geräteansicht aktualisieren."
+    ))?;
     println!("{}", json!({"cloud_id": created.id().to_string(), "name": name,
                          "format": kind.extension(), "revision": created.hash().to_string()}));
     Ok(())

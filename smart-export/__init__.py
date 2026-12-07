@@ -5,7 +5,7 @@ class RemarkableSmartExport(InterfaceActionBase):
     description = 'Prefer EPUB, convert non-PDF sources when necessary, preserve PDF-only books.'
     supported_platforms = ['windows', 'osx', 'linux']
     author = 'OpenAI'
-    version = (0, 1, 8)
+    version = (0, 1, 33)
     minimum_calibre_version = (9, 18, 0)
     actual_plugin = 'calibre_plugins.remarkable_smart_export.action:SmartExportAction'
 

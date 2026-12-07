@@ -1,4 +1,7 @@
 import unittest
+import hashlib
+import tempfile
+from pathlib import Path
 
 from remarkable_tools.core.cloud_book_sync import discover_exact_links, plan_book_reconciliation, plan_unlinked_cloud_books
 
@@ -21,20 +24,27 @@ class CloudBookSyncTests(unittest.TestCase):
     def test_discovers_only_one_to_one_hash_matches_and_adds_display_metadata(self):
         class Database:
             library_id = 'library'
+            files = {}
             def all_book_ids(self): return [1, 2]
             def has_id(self, book_id): return book_id in (1, 2)
             def formats(self, book_id): return ['EPUB']
-            def format_hash(self, book_id, book_format): return 'a' * 64 if book_id == 1 else 'b' * 64
+            def format(self, book_id, book_format, as_path=False):
+                if book_id not in self.files:
+                    path = Path(tempfile.mkstemp()[1])
+                    path.write_bytes(b'one' if book_id == 1 else b'two')
+                    self.files[book_id] = path
+                return str(self.files[book_id])
             def field_for(self, field, book_id):
                 return {'uuid': f'uuid-{book_id}', 'title': f'Local {book_id}', 'authors': ['Writer']}[field]
         source = {'schema_version': 1, 'folder_id': 'folder', 'library_id': 'library', 'links': []}
         inv = inventory(
-            dict(document('exact'), name='Cloud title', original_body_sha256='a' * 64, cloud_revision='r1'),
-            dict(document('ambiguous-1'), name='Duplicate', original_body_sha256='b' * 64, cloud_revision='r2'),
-            dict(document('ambiguous-2'), name='Duplicate', original_body_sha256='b' * 64, cloud_revision='r4'),
+            dict(document('exact'), name='Cloud title', original_body_sha256=hashlib.sha256(b'one').hexdigest(), cloud_revision='r1'),
+            dict(document('ambiguous-1'), name='Duplicate', original_body_sha256=hashlib.sha256(b'two').hexdigest(), cloud_revision='r2'),
+            dict(document('ambiguous-2'), name='Duplicate', original_body_sha256=hashlib.sha256(b'two').hexdigest(), cloud_revision='r4'),
             dict(document('new'), name='New', original_body_sha256='c' * 64, cloud_revision='r3'),
         )
-        result, added = discover_exact_links(Database(), source, inv)
+        database = Database()
+        result, added = discover_exact_links(database, source, inv)
         self.assertEqual([link['cloud_id'] for link in added], ['exact'])
         self.assertEqual(result['links'][0]['calibre_title'], 'Local 1')
         self.assertEqual(result['links'][0]['cloud_revision'], 'r1')
@@ -87,7 +97,7 @@ class CloudBookSyncTests(unittest.TestCase):
         inv = inventory(document('changed', 'pdf'), document('ambiguous'), document('already-linked'))
         decisions = plan_unlinked_cloud_books(
             inv, set(), {}, {'changed': [3], 'ambiguous': [4, 5], 'already-linked': [6]},
-            {3: {'pdf'}, 6: {'epub'}}, reserved_book_ids={6},
+            {3: {'pdf'}, 6: {'epub'}}, reserved_book_formats={(6, 'epub')},
         )
         self.assertEqual([x.outcome for x in decisions], ['review', 'review', 'review'])
 

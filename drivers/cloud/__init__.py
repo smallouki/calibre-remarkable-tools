@@ -16,26 +16,28 @@ from calibre.ebooks.metadata.book.base import Metadata
 from calibre import sanitize_file_name
 from calibre.ptempfile import PersistentTemporaryDirectory
 from calibre.utils.config import JSONConfig, config_dir
-from qt.core import QTimer
 
-from .adapter import CloudAdapter
+from .adapter import CloudAdapter, resolve_adapter_executable
 
 
 class RemarkableCloud(DevicePlugin):
     name = 'reMarkable Cloud'
     gui_name = name
-    description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
+    description = ('reMarkable Cloud-Bücher anzeigen, kopieren und ausgewählte Bücher in den '
+                   'reMarkable-Papierkorb verschieben.')
     author = 'OpenAI'
-    version = (0, 2, 14)
+    version = (0, 2, 28)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
-    MANAGES_DEVICE_PRESENCE = False
+    # Cloud presence is reported by detect_managed_devices(), not by USB scan.
+    MANAGES_DEVICE_PRESENCE = True
     FORMATS = ['epub', 'pdf']
     CAN_SET_METADATA = []
     BACKLOADING_ERROR_MESSAGE = None
 
     def __init__(self, plugin_path):
         super().__init__(plugin_path)
+        self._plugin_archive_path = plugin_path
         self.preferences = JSONConfig('plugins/remarkable_cloud_driver')
         self.ejected = None
         self.failed = None
@@ -51,8 +53,7 @@ class RemarkableCloud(DevicePlugin):
         self._inventory_job = None
         self._inventory_result = None
         self._inventory_error = None
-        self._connect_job_scheduled = False
-        self._trace('plugin_instance_initialized', version='0.2.14')
+        self._trace('plugin_instance_initialized', version='0.2.28')
 
     def _trace(self, event, **details):
         """Write minimal startup diagnostics without account or library data."""
@@ -82,7 +83,7 @@ class RemarkableCloud(DevicePlugin):
 
     def config_widget(self):
         from .config import ConfigWidget
-        return ConfigWidget(self.preferences)
+        return ConfigWidget(self.preferences, self._plugin_archive_path)
 
     def is_customizable(self):
         return True
@@ -90,19 +91,20 @@ class RemarkableCloud(DevicePlugin):
     def save_settings(self, widget):
         with self.preferences:
             self.preferences['enabled'] = widget.enabled.isChecked()
-            self.preferences['adapter'] = widget.executable.text().strip()
+            executable = widget.adapter_executable()
+            self.preferences['adapter'] = str(executable) if executable is not None else ''
             self.preferences['folder_id'] = widget.folder.currentData()
             self.preferences['folder_name'] = widget.folder.currentText()
         self.ejected = self.failed = None
 
     def configured_device(self):
-        executable = Path(self.preferences.get('adapter') or '').expanduser()
+        from .adapter import has_credentials
+        executable = resolve_adapter_executable(self.preferences.get('adapter'), self._plugin_archive_path)
         try:
             folder = str(UUID(self.preferences.get('folder_id') or ''))
         except ValueError:
             return None
-        if not (self.preferences.get('enabled') and executable.is_absolute()
-                and executable.is_file() and os.access(executable, os.X_OK)):
+        if not (self.preferences.get('enabled') and executable is not None and has_credentials()):
             return None
         return str(executable), folder
 
@@ -116,7 +118,6 @@ class RemarkableCloud(DevicePlugin):
                     self._inventory_job = None
                     self._inventory_result = None
                     self._inventory_error = None
-                    self._connect_job_scheduled = False
         configured = self.configured_device()
         if not self._detection_trace_written:
             self._detection_trace_written = True
@@ -146,7 +147,8 @@ class RemarkableCloud(DevicePlugin):
         self.report_progress = report_progress
 
     def open(self, connected_device, library_uuid):
-        self._trace('open_called', configured=connected_device == self.configured_device())
+        self._trace('open_called', configured=connected_device == self.configured_device(),
+                    library_uuid_available=bool(library_uuid))
         if connected_device is None or connected_device != self.configured_device():
             raise DeviceError('reMarkable Cloud ist nicht konfiguriert.')
         adapter = CloudAdapter(*connected_device)
@@ -161,7 +163,14 @@ class RemarkableCloud(DevicePlugin):
         self.connected = connected_device
         self.library_uuid = str(library_uuid)
         self.initial_inventory = inventory
-        self._trace('open_succeeded', document_count=len(inventory.get('documents', ())))
+        self._trace('open_succeeded', document_count=len(inventory.get('documents', ())),
+                    library_uuid_available=bool(self.library_uuid))
+
+    def set_library_info(self, library_name, library_uuid, field_metadata):
+        """Keep the active library identity current when Calibre switches libraries."""
+        self.library_uuid = str(library_uuid) if library_uuid else None
+        self._trace('library_info_received', library_uuid_available=bool(self.library_uuid),
+                    connected=self.connected is not None)
 
     def _ensure_inventory_job(self, adapter):
         """Queue one inventory job per configured Cloud folder."""
@@ -223,8 +232,6 @@ class RemarkableCloud(DevicePlugin):
                     self._inventory_error = (OSError(str(job.exception or job.details))
                                              if job.failed else None)
             completed.set()
-            if not job.failed:
-                self._schedule_device_connection(gui, device_manager, key)
 
         def inventory_task(**_job_context):
             return adapter.inventory()
@@ -242,54 +249,6 @@ class RemarkableCloud(DevicePlugin):
                 self._inventory_job = job
         job_manager.run_threaded_job(job)
         self._trace('inventory_job_submitted')
-
-    def _schedule_device_connection(self, gui, device_manager, key):
-        """Ask Calibre's device thread to open this virtual device after inventory."""
-        with self._inventory_lock:
-            if self._connect_job_scheduled:
-                return
-            self._connect_job_scheduled = True
-
-        def connect():
-            if device_manager.is_device_connected:
-                already_connected = device_manager.connected_device is self
-                self._trace('device_connect_skipped', already_connected=already_connected,
-                            other_device_connected=not already_connected)
-                return
-            self._trace('device_connect_started')
-            device_manager.do_connect([(self, key)], device_kind='device')
-            self._trace('device_connect_finished', connected=device_manager.connected_device is self)
-
-        def submit_connection_job():
-            try:
-                device_manager.create_job(
-                    connect,
-                    lambda _job: None,
-                    description='reMarkable Cloud: Gerät verbinden',
-                )
-                self._trace('device_connect_queued')
-            except Exception as error:
-                self._report_connection_schedule_error(device_manager, error)
-
-        try:
-            QTimer.singleShot(0, gui, submit_connection_job)
-            self._trace('device_connect_dispatch_requested')
-        except Exception as error:
-            self._report_connection_schedule_error(device_manager, error)
-
-    def _report_connection_schedule_error(self, device_manager, error):
-        with self._inventory_lock:
-            self._connect_job_scheduled = False
-        message = str(error)[:500]
-        self._trace('device_connect_schedule_failed', error_type=type(error).__name__, error=message)
-        try:
-            device_manager.open_feedback_msg(
-                self.get_gui_name(),
-                OpenFeedback(f'Calibre konnte reMarkable Cloud nicht verbinden: {message}'),
-            )
-        except Exception as feedback_error:
-            self._trace('device_connect_feedback_failed',
-                        error_type=type(feedback_error).__name__)
 
     def load_inventory_job(self, adapter):
         """Wait for the startup inventory job without issuing a duplicate read."""
@@ -345,33 +304,93 @@ class RemarkableCloud(DevicePlugin):
             mapped = {}
             mapping_path = (Path(config_dir) / 'plugins' / 'remarkable-tag-state'
                             / self.library_uuid / f'{self.connected[1]}.mapping.json')
+            device_aliases_path = mapping_path.with_name(
+                f'{self.connected[1]}.device-aliases.json')
+            device_alias_count = 0
             try:
                 mapping = json.loads(mapping_path.read_text(encoding='utf-8'))
                 if (mapping.get('schema_version') == 1 and mapping.get('library_id') == self.library_uuid
                         and mapping.get('folder_id') == self.connected[1]):
                     mapped = {row['cloud_id']: row for row in mapping.get('links', [])
-                              if row.get('cloud_revision') and row.get('calibre_title')}
+                              if isinstance(row, dict) and row.get('cloud_id')
+                              and row.get('book_id') is not None
+                              and row.get('book_uuid')}
             except (OSError, ValueError, TypeError, KeyError):
                 mapped = {}
+            try:
+                aliases = json.loads(device_aliases_path.read_text(encoding='utf-8'))
+                if (aliases.get('schema_version') == 1
+                        and aliases.get('library_id') == self.library_uuid
+                        and aliases.get('folder_id') == self.connected[1]):
+                    for alias in aliases.get('links', ()):
+                        if (isinstance(alias, dict) and alias.get('cloud_id')
+                                and alias.get('book_id') is not None and alias.get('book_uuid')):
+                            mapped[alias['cloud_id']] = alias
+                            device_alias_count += 1
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
             documents = {}
+            mapped_count = 0
+            revision_mismatch_count = 0
+            mapped_book_ids = set()
+            inventory_cloud_ids = set()
             for row in inventory['documents']:
                 extension = row['format']
                 if row['scope'] != 'active' or extension not in self.FORMATS:
                     continue
+                inventory_cloud_ids.add(row['cloud_id'])
                 path = f'{UUID(row["cloud_id"])}.{extension}'
                 if path in documents:
                     raise ValueError('Cloud-Dokument-ID ist mehrdeutig.')
                 link = mapped.get(row['cloud_id'])
-                if link and (link['cloud_revision'] != row['cloud_revision'] or link['format'] != extension):
+                linked_book_id = link.get('book_id') if isinstance(link, dict) else None
+                linked_book_uuid = link.get('book_uuid') if isinstance(link, dict) else None
+                if link is not None and link.get('cloud_revision') != row['cloud_revision']:
+                    revision_mismatch_count += 1
+                if (link and (link.get('format') != extension
+                              or not isinstance(linked_book_id, int)
+                              or isinstance(linked_book_id, bool)
+                              or linked_book_id < 1
+                              or not isinstance(linked_book_uuid, str)
+                              or not linked_book_uuid)):
                     link = None
+                if link is not None:
+                    try:
+                        UUID(linked_book_uuid)
+                    except (ValueError, TypeError, AttributeError):
+                        link = None
                 metadata = Metadata((link or {}).get('calibre_title') or row['name'],
                                     (link or {}).get('calibre_authors') or row.get('authors') or ['Unknown'])
                 metadata.tags = row['tags']
                 book = Book('', path, size=row.get('size_bytes') or 0, other=metadata)
+                # Calibre's native "On device" state is keyed by this database ID.
+                # Titles/authors alone only match a subset when metadata has drifted.
+                if link is not None:
+                    book.db_id = linked_book_id
+                    # Calibre 9.20 checks the device book UUID before title
+                    # matching. db_id alone is only considered within a title
+                    # match, which fails after a local title edit.
+                    book.uuid = linked_book_uuid
+                    mapped_count += 1
+                    mapped_book_ids.add(linked_book_id)
                 if row.get('last_modified_ms'):
                     book.datetime = gmtime(row['last_modified_ms'] / 1000)
                 books.append(book)
                 documents[path] = row
+            self._trace('device_book_list_built', inventory_documents=len(inventory['documents']),
+                        displayed_books=len(books), mapped_links=mapped_count,
+                        mapped_calibre_ids=len(mapped_book_ids),
+                        cloud_revision_mismatches=revision_mismatch_count,
+                        mapping_file_exists=mapping_path.is_file(),
+                        mapping_library_matches=(mapping.get('library_id') == self.library_uuid
+                                                 if 'mapping' in locals() else False),
+                        mapping_folder_matches=(mapping.get('folder_id') == self.connected[1]
+                                                if 'mapping' in locals() else False),
+                        mapping_link_rows=(len(mapping.get('links', ()))
+                                           if 'mapping' in locals() else 0),
+                        cloud_mapping_id_overlap=len(inventory_cloud_ids.intersection(mapped)),
+                        device_alias_file_exists=device_aliases_path.is_file(),
+                        device_alias_count=device_alias_count)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.documents = {}
             raise DeviceError(str(error)) from error
@@ -417,14 +436,34 @@ class RemarkableCloud(DevicePlugin):
             raise DeviceError('Cloud-Gerät ist nicht verbunden oder unterstützt keine Speicherkarte.')
         if len(files) != len(names) or (metadata is not None and len(metadata) != len(files)):
             raise DeviceError('Calibre hat eine unvollständige Auswahlliste übergeben.')
-        locations = []
+        prepared = []
+        existing_names = {str(row.get('name') or '') for row in self.documents.values()
+                          if row.get('scope') == 'active'}
+        selected_names = set()
         for index, (path, requested_name) in enumerate(zip(files, names)):
             mi = metadata[index] if metadata is not None else Metadata(Path(requested_name).stem, ['Unknown'])
+            extension = Path(path).suffix.lower().lstrip('.')
+            if extension not in self.FORMATS:
+                raise DeviceError(f'Upload nicht gestartet: „{requested_name}“ ist kein EPUB oder PDF.')
+            display_name = str(getattr(mi, 'title', '') or Path(requested_name).stem).strip()
+            if not display_name or len(display_name) > 200 or any(ord(char) < 32 for char in display_name):
+                raise DeviceError(f'Upload nicht gestartet: ungültiger Titel für „{requested_name}“.')
+            tags = list(getattr(mi, 'tags', None) or [])
+            invalid_tags = [tag for tag in tags if not isinstance(tag, str) or not tag or tag.strip() != tag
+                            or len(tag) > 20 or any(ord(char) < 32 for char in tag)]
+            if invalid_tags:
+                values = ', '.join(repr(tag) for tag in invalid_tags)
+                raise DeviceError(f'Upload nicht gestartet: Tags für „{display_name}“ sind leer, ungültig '
+                                  f'oder länger als 20 Zeichen: {values}')
+            if display_name in existing_names or display_name in selected_names:
+                raise DeviceError(f'Upload nicht gestartet: „{display_name}“ existiert bereits im Zielordner '
+                                  'oder ist in der Auswahl doppelt. Benenne das Buch um oder aktualisiere die Cloud-Ansicht.')
+            selected_names.add(display_name)
+            prepared.append((path, requested_name, mi, extension, display_name))
+
+        locations = []
+        for path, requested_name, mi, extension, display_name in prepared:
             try:
-                extension = Path(path).suffix.lower().lstrip('.')
-                if extension not in self.FORMATS:
-                    raise ValueError('Nur EPUB und PDF können übertragen werden.')
-                display_name = str(getattr(mi, 'title', '') or Path(requested_name).stem).strip()
                 receipt = self.adapter.upload_selected(path, display_name, mi)
                 cloud_id = str(UUID(receipt['cloud_id']))
                 if receipt.get('format') != extension:
@@ -461,5 +500,44 @@ class RemarkableCloud(DevicePlugin):
             book.datetime = modified
             main.append(book)
 
+    @classmethod
+    def remove_books_from_metadata(cls, paths, booklists):
+        """Remove deleted Cloud entries from Calibre's in-memory device listing.
+
+        Calibre calls this after ``delete_books`` succeeds.  Updating the list
+        passed to the device workflow avoids waiting for another inventory
+        read before the deleted documents disappear from the device view.
+        """
+        deleted = set(paths)
+        for booklist in booklists:
+            if booklist is None:
+                continue
+            booklist[:] = [book for book in booklist if book.path not in deleted]
+
     def delete_books(self, paths, end_session=True):
-        raise DeviceError('Das Löschen über die Cloud-Geräteansicht ist deaktiviert.')
+        if self.adapter is None:
+            raise DeviceError('reMarkable Cloud ist nicht verbunden. Geräteansicht aktualisieren.')
+        if not paths:
+            return
+        selected = []
+        for path in paths:
+            row = self.documents.get(path)
+            if (row is None or row.get('scope') != 'active'
+                    or row.get('format') not in self.FORMATS
+                    or path != f'{row.get("cloud_id")}.{row.get("format")}'):
+                raise DeviceError('Auswahl enthält ein unbekanntes oder nicht aktives Cloud-Buch. '
+                                  'Nichts wurde verschoben.')
+            try:
+                if path != f'{UUID(row["cloud_id"])}.{row["format"]}' or not row.get('cloud_revision'):
+                    raise ValueError('ungültige Cloud-ID oder fehlende Revision')
+            except (ValueError, KeyError, TypeError) as error:
+                raise DeviceError('Cloud-Zuordnung ist veraltet oder ungültig. '
+                                  'Geräteansicht aktualisieren; nichts wurde verschoben.') from error
+            selected.append(row)
+        try:
+            self.adapter.trash_selected(selected)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise DeviceError(f'Cloud-Bücher konnten nicht vollständig in den Papierkorb verschoben werden: {error}') from error
+        for path in paths:
+            self.documents.pop(path, None)
+        self.initial_inventory = None

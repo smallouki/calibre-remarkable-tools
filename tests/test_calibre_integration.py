@@ -22,21 +22,40 @@ def run(tool, *args, environment):
 
 
 class BuildTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cargo'), 'Rust/Cargo nicht installiert')
     def test_reproducible_plugin_archives(self):
         with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
             root = Path(name)
             build(root / 'first')
             build(root / 'second')
             files = sorted((root / 'first').glob('*.zip'))
-            self.assertEqual(len(files), 4)
+            self.assertEqual(len(files), 5)
             for path in files:
                 self.assertEqual(path.read_bytes(), (root / 'second' / path.name).read_bytes())
                 with zipfile.ZipFile(path) as archive:
                     self.assertIsNone(archive.testzip())
-                    self.assertIn('__init__.py', archive.namelist())
+                    if path.name.startswith('remarkable_tools_calibre_'):
+                        members = archive.namelist()
+                        self.assertIn('INSTALL.txt', members)
+                        plugin_members = [name for name in members if name.startswith('plugins/')]
+                        self.assertEqual(len(plugin_members), 4)
+                        cloud_name = next(name for name in plugin_members
+                                          if 'remarkable_cloud_driver' in name)
+                        with zipfile.ZipFile(io.BytesIO(archive.read(cloud_name))) as cloud:
+                            from build import adapter_platform_key
+                            adapter = f'bin/{adapter_platform_key()}/remarkable-cloud-tagger'
+                            self.assertIn(adapter, cloud.namelist())
+                    else:
+                        self.assertIn('__init__.py', archive.namelist())
                     if 'smart_export' in path.name:
                         self.assertIn('core/export.py', archive.namelist())
                         self.assertIn('core/cloud_book_sync.py', archive.namelist())
+                    if 'remarkable_cloud_driver' in path.name:
+                        from build import adapter_platform_key
+                        member = f'bin/{adapter_platform_key()}/remarkable-cloud-tagger'
+                        self.assertIn(member, archive.namelist())
+                        self.assertTrue(archive.read(member))
+                        self.assertTrue((archive.getinfo(member).external_attr >> 16) & 0o111)
 
 
 @unittest.skipUnless(find_tool('calibredb') and find_tool('calibre-debug'),
@@ -120,6 +139,8 @@ class CalibreIntegrationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             build(dist)
         for archive in dist.glob('*.zip'):
+            if archive.name.startswith('remarkable_tools_calibre_'):
+                continue
             run(customize, '--add-plugin', archive, environment=self.environment)
         run(find_tool('calibre-debug'), '-c',
             'from calibre.customize.ui import initialized_plugins; '

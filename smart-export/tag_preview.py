@@ -1,5 +1,5 @@
 """Preview and confirm a scoped Cloud tag reconciliation in Calibre."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 import hashlib
 import json
@@ -10,11 +10,11 @@ from uuid import UUID, uuid4
 
 from calibre.gui2 import error_dialog
 from calibre.utils.config import JSONConfig, config_dir
-from qt.core import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHeaderView,
-                     QLabel, QMessageBox, QProcess, QProgressBar, QTableWidget, QTableWidgetItem,
-                     QTimer, QVBoxLayout)
+from qt.core import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHeaderView,
+                     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProcess,
+                     QProgressBar, QTableWidget, QTableWidgetItem, QTimer, QVBoxLayout, Qt)
 
-from .config import PREFERENCES
+from .config import PREFERENCES, cloud_adapter_executable
 from .core.tag_apply import cloud_batch, complete_tag_batch
 from .core.cloud_book_sync import discover_exact_links, plan_book_reconciliation
 from .core.tag_preview import initial_tag_preview
@@ -35,9 +35,9 @@ def open_preview(gui):
         mapping = json.loads(path.read_text(encoding='utf-8'))
         database = gui.current_db.new_api
         folder = str(UUID(CLOUD_SETTINGS.get('folder_id') or ''))
-        executable = Path(CLOUD_SETTINGS.get('adapter') or '').expanduser()
-        if not executable.is_absolute() or not executable.is_file():
-            raise ValueError('Bitte zuerst den Cloud-Adapter im Gerätetreiber konfigurieren.')
+        executable = cloud_adapter_executable()
+        if executable is None:
+            raise ValueError('Der Cloud-Adapter ist im installierten reMarkable-Cloud-Plugin nicht verfügbar.')
         if (mapping.get('schema_version') != 1 or mapping.get('folder_id') != folder
                 or mapping.get('library_id') != str(database.library_id)):
             raise ValueError('Der Zuordnungsbericht gehört zu einer anderen Bibliothek oder einem anderen Cloud-Ordner.')
@@ -81,6 +81,10 @@ class TagPreviewDialog(QDialog):
         self.skipped_cloud_ids = set()
         self.skipped_files = []
         self.import_plan = ()
+        self.import_conflicts = {}
+        self._plan_rows = {}
+        self._review_original = {}
+        self._review_controls = {}
         self.import_queue = []
         self.imported_count = 0
         self.added_format_count = 0
@@ -97,16 +101,22 @@ class TagPreviewDialog(QDialog):
         self.fetch_error.setVisible(False)
         self.book_summary = QLabel('', self)
         self.book_summary.setWordWrap(True)
-        self.table = QTableWidget(0, 4, self)
-        self.table.setHorizontalHeaderLabels(['Buch', 'Nach Calibre / Status', 'Nach reMarkable', 'Zu prüfen'])
+        self.table = QTableWidget(0, 5, self)
+        self.table.setHorizontalHeaderLabels([
+            'Buch', 'Nach Calibre / Status', 'Nach reMarkable', 'Zu prüfen', 'Manuelle Auflösung',
+        ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=self)
         buttons.rejected.connect(self.reject)
         self.apply_button = buttons.addButton('Abgleich anwenden', QDialogButtonBox.ButtonRole.ActionRole)
+        self.apply_button.setWhatsThis('Übernimmt die geprüften Tag-Änderungen und Buchzuordnungen. '
+                                        'Vor dem Schreiben werden Cloud-Ordner, Buchzuordnung und aktueller Tag-Stand erneut geprüft.')
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply)
         self.import_button = buttons.addButton('Cloud-Bücher importieren', QDialogButtonBox.ButtonRole.ActionRole)
+        self.import_button.setWhatsThis('Importiert neue Cloud-Bücher oder ergänzt fehlende Formate. '
+                                         'Vorhandene Calibre-Dateien werden nicht überschrieben; ungeklärte Konflikte werden ausgelassen.')
         self.import_button.setEnabled(False)
         self.import_button.clicked.connect(self.import_cloud_books)
         layout = QVBoxLayout(self)
@@ -119,6 +129,8 @@ class TagPreviewDialog(QDialog):
         self.work = TemporaryDirectory(prefix='remarkable-tag-preview-')
         self.output = Path(self.work.name) / 'inventory.json'
         self.process = QProcess(self)
+        from calibre_plugins.remarkable_cloud_driver.adapter import configure_process_auth
+        configure_process_auth(self.process)
         self.process.finished.connect(self.process_finished)
         self.process.errorOccurred.connect(self.process_error)
         self.process.readyReadStandardOutput.connect(self.fetch_progress)
@@ -178,14 +190,15 @@ class TagPreviewDialog(QDialog):
         self.inventory = inventory
         self.reconciliation = reconciliation
         self.rows = [row for row in rows if row['plan'] is not None]
-        self.apply_button.setEnabled(bool(self.rows and self.state and reconciliation.is_complete))
+        self.apply_button.setEnabled(bool(self.rows and self.state))
         self.book_summary.setText(
             f'{len(verified_ids)} von {len(reconciliation.active_cloud_ids)} Cloud-Büchern '
             f'sind mit Calibre verknüpft; {len(reconciliation.unlinked_cloud_ids)} sind offen, '
             f'{len(reconciliation.stale_cloud_ids)} Zuordnungen veraltet.'
         )
         self.pending_documents = [doc for doc in inventory['documents']
-                                  if doc['cloud_id'] in reconciliation.unlinked_cloud_ids]
+                                  if doc['cloud_id'] in reconciliation.unlinked_cloud_ids
+                                  and not self.cached_source_is_valid(doc)]
         if self.pending_documents:
             total_bytes = sum(doc.get('size_bytes') or 0 for doc in self.pending_documents)
             answer = QMessageBox.question(
@@ -212,8 +225,20 @@ class TagPreviewDialog(QDialog):
             self.progress.setFormat(f'0/{self.fetch_total} Bücher · 0/{total_bytes / (1024 ** 2):.0f} MiB gelesen')
             self.progress.setVisible(True)
             self.fetch_next()
-        elif not reconciliation.is_complete:
-            self.book_summary.setText(self.book_summary.text() + ' Tag-Sync bleibt bis zur Klärung gesperrt.')
+        else:
+            self.build_import_plan()
+        if not reconciliation.is_complete:
+            self.book_summary.setText(self.book_summary.text() +
+                                      ' Nicht zugeordnete oder veraltete Bücher werden beim Tag-Sync ausgelassen.')
+
+    def cached_source_is_valid(self, document):
+        path = self.source_files.get(document['cloud_id'])
+        if path is None or not path.is_file():
+            return False
+        try:
+            return self.file_sha256(path) == document.get('original_body_sha256')
+        except OSError:
+            return False
 
     def fetch_next(self):
         self.fetch_count = 0
@@ -353,30 +378,29 @@ class TagPreviewDialog(QDialog):
             self.import_plan = plan_cloud_imports(
                 self.database, self.inventory, self.source_files,
                 already_linked={link['cloud_id'] for link in self.mapping['links']},
-                reserved_book_ids={link['book_id'] for link in self.mapping['links']},
+                reserved_book_formats={(link['book_id'], link['format'].lower())
+                                        for link in self.mapping['links']},
                 expected_folder_id=self.folder,
                 skipped_cloud_ids=self.skipped_cloud_ids,
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.summary.setText(f'Importvorschau fehlgeschlagen: {error}')
             return
-        counts = {outcome: sum(item.outcome == outcome for item in self.import_plan)
-                  for outcome in ('import', 'add_format', 'link', 'review')}
-        self.import_button.setText(f'Cloud-Bücher importieren ({counts["import"] + counts["add_format"]})')
-        self.import_button.setEnabled(bool(counts['import'] + counts['add_format'] + counts['link']))
-        self.import_review_count = counts['review']
-        self.book_summary.setText(
-            f'{len(self.rows)} bestehende Links geprüft. Importvorschau: '
-            f'{counts["import"]} neue Bücher, {counts["add_format"]} fehlende Formate, '
-            f'{counts["link"]} weitere sichere Links, {counts["review"]} Fälle zur Prüfung. '
-            'Der Tag-Sync bleibt bis zur vollständigen Buchzuordnung gesperrt.'
-        )
+        self._review_original = {item.cloud_id: item for item in self.import_plan
+                                 if item.outcome == 'review'}
+        self._review_controls = {}
+        self._plan_rows = {}
+        self.import_conflicts = {}
+        self.operation = 'ready'
         self.render_import_plan()
-        self.summary.setText('Vorschau bereit. Es wurden noch keine Bibliotheksdaten geändert.')
+        self.update_import_controls()
 
     def render_import_plan(self):
-        labels = {'import': 'Importieren', 'add_format': 'Format ergänzen',
-                  'link': 'Verknüpfen', 'review': 'Prüfung nötig'}
+        labels = {'import': 'Importieren', 'manual_import': 'Separat importieren',
+                  'add_format': 'Format ergänzen', 'link': 'Verknüpfen',
+                  'manual_link': 'Manuell zuordnen', 'review': 'Prüfung nötig'}
+        reserved = {(link['book_id'], link['format'].lower())
+                    for link in self.mapping.get('links', ())}
         self.table.setSortingEnabled(False)
         for item in self.import_plan:
             candidates = [self.database.field_for('title', book_id) for book_id in item.candidate_book_ids
@@ -386,26 +410,250 @@ class TagPreviewDialog(QDialog):
                 review += ' Kandidaten: ' + ', '.join(candidates)
             row = self.table.rowCount()
             self.table.insertRow(row)
-            values = [item.metadata.title, labels[item.outcome], '', review]
+            values = [item.metadata.title, labels[item.outcome], '', review, '']
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
+            self._plan_rows[item.cloud_id] = (self.table.item(row, 1), self.table.item(row, 3))
+            if item.cloud_id not in self._review_original:
+                continue
+            selector = QComboBox(self.table)
+            selector.addItem('Offen lassen', 'review')
+            if item.path is not None:
+                selector.addItem('Als separates Buch importieren (Duplikat möglich)',
+                                 'manual_import')
+            for book_id in item.candidate_book_ids:
+                if (book_id, item.book_format.lower()) in reserved:
+                    continue
+                title = self.database.field_for('title', book_id) or f'Buch {book_id}'
+                authors = ', '.join(self.database.field_for('authors', book_id) or ())
+                selector.addItem(
+                    f'Manuell zuordnen: {title} — {authors} (ID {book_id})',
+                    f'manual_link:{book_id}',
+                )
+                formats = {str(fmt).lower() for fmt in self.database.formats(book_id)}
+                if item.path is not None and item.book_format.lower() not in formats:
+                    selector.addItem(
+                        f'{item.book_format} ergänzen, nichts ersetzen: {title} (ID {book_id})',
+                        f'manual_add_format:{book_id}',
+                    )
+            selector.addItem('Calibre-Buch suchen …', 'pick_book')
+            self.table.setCellWidget(row, 4, selector)
+            self._review_controls[item.cloud_id] = (
+                self.table.item(row, 1), self.table.item(row, 3), selector,
+            )
+            selector.currentIndexChanged.connect(
+                lambda _index, cloud_id=item.cloud_id, combo=selector:
+                self.review_resolution_changed(cloud_id, combo)
+            )
         self.table.resizeRowsToContents()
         self.table.setSortingEnabled(True)
 
+    def review_resolution_changed(self, cloud_id, selector):
+        original = self._review_original[cloud_id]
+        action = selector.currentData() or 'review'
+        if action in {'review', 'manual_import', 'pick_book'}:
+            outcome, book_id = action, None
+        else:
+            outcome, raw_book_id = action.split(':', 1)
+            book_id = int(raw_book_id)
+        if outcome == 'pick_book':
+            book_id = self.choose_calibre_book(original)
+            if book_id is None:
+                selector.blockSignals(True)
+                selector.setCurrentIndex(0)
+                selector.blockSignals(False)
+                outcome = 'review'
+            else:
+                formats = {str(fmt).lower() for fmt in self.database.formats(book_id)}
+                outcome = ('manual_add_format' if original.path is not None
+                           and original.book_format.lower() not in formats else 'manual_link')
+                title = self.database.field_for('title', book_id) or f'Buch {book_id}'
+                label = (f'{original.book_format} ergänzen, nichts ersetzen: {title} (ID {book_id})'
+                         if outcome == 'manual_add_format' else
+                         f'Manuell zuordnen: {title} (ID {book_id})')
+                selector.blockSignals(True)
+                selector.insertItem(1, label, f'{outcome}:{book_id}')
+                selector.setCurrentIndex(1)
+                selector.blockSignals(False)
+        if outcome == 'manual_import':
+            resolved = replace(original, outcome=outcome,
+                               reason=original.reason + ' Manuell als separates Buch bestätigt.')
+        elif outcome == 'manual_link':
+            resolved = replace(original, outcome=outcome, candidate_book_ids=(book_id,),
+                               reason=original.reason + ' Manuell zugeordnet; Calibre-Datei bleibt erhalten.')
+        elif outcome == 'manual_add_format':
+            resolved = replace(original, outcome=outcome, candidate_book_ids=(book_id,),
+                               reason=original.reason + ' Format-Ergänzung manuell bestätigt.')
+        else:
+            resolved = original
+        self.import_plan = tuple(resolved if item.cloud_id == cloud_id else item
+                                 for item in self.import_plan)
+        status_item, reason_item, _ = self._review_controls[cloud_id]
+        status_item.setText({'review': 'Prüfung nötig', 'manual_import': 'Separat importieren',
+                             'manual_link': 'Manuell zuordnen',
+                             'manual_add_format': 'Format ergänzen'}[outcome])
+        reason_item.setText(resolved.reason)
+        self.update_import_controls()
+
+    def choose_calibre_book(self, item):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Calibre-Buch manuell auswählen')
+        dialog.resize(760, 520)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(
+            'Wähle nur dann ein Buch aus, wenn das Cloud-Dokument tatsächlich zu diesem Calibre-Buch gehört. '
+            'Vorhandene Dateien werden nicht ersetzt.', dialog,
+        ))
+        search = QLineEdit(dialog)
+        search.setPlaceholderText('Titel oder Autor suchen')
+        search.setText(item.metadata.title or '')
+        layout.addWidget(search)
+        results = QListWidget(dialog)
+        layout.addWidget(results)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        results.itemSelectionChanged.connect(
+            lambda: buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(results.currentItem()))
+        )
+        results.itemDoubleClicked.connect(lambda _item: dialog.accept())
+        layout.addWidget(buttons)
+        entries = []
+        reserved = {(link['book_id'], link['format'].lower())
+                    for link in self.mapping.get('links', ())}
+        reserved.update((candidate, plan.book_format.lower())
+                        for plan in self.import_plan if plan.cloud_id != item.cloud_id
+                        and plan.outcome in {'link', 'manual_link', 'add_format', 'manual_add_format'}
+                        for candidate in plan.candidate_book_ids)
+        for book_id in self.database.all_book_ids():
+            if (book_id, item.book_format.lower()) in reserved:
+                continue
+            title = self.database.field_for('title', book_id) or f'Buch {book_id}'
+            authors = ', '.join(self.database.field_for('authors', book_id) or ())
+            label = f'{title} — {authors} (ID {book_id})'
+            row = QListWidgetItem(label)
+            row.setData(Qt.ItemDataRole.UserRole, book_id)
+            results.addItem(row)
+            entries.append((row, label.casefold()))
+
+        def filter_results(query):
+            terms = query.casefold().split()
+            for row, text in entries:
+                row.setHidden(not all(term in text for term in terms))
+
+        search.textChanged.connect(filter_results)
+        filter_results(search.text())
+        if dialog.exec() != QDialog.DialogCode.Accepted or results.currentItem() is None:
+            return None
+        return results.currentItem().data(Qt.ItemDataRole.UserRole)
+
+    def update_import_controls(self):
+        self.import_conflicts = self.import_target_conflicts()
+        for item in self.import_plan:
+            status_item, reason_item = self._plan_rows.get(item.cloud_id, (None, None))
+            if status_item is None:
+                continue
+            if item.cloud_id in self.import_conflicts:
+                status_item.setText('Ausgelassen: Zuordnungskonflikt')
+                reason_item.setText(self.import_conflicts[item.cloud_id])
+            elif item.cloud_id in self._review_original:
+                status_item.setText({'review': 'Prüfung nötig', 'manual_import': 'Separat importieren',
+                                     'manual_link': 'Manuell zuordnen',
+                                     'manual_add_format': 'Format ergänzen'}.get(item.outcome, item.outcome))
+                reason_item.setText(item.reason)
+        actionable_items = self.import_action_items()
+        counts = {outcome: sum(item.outcome == outcome for item in actionable_items)
+                  for outcome in ('import', 'manual_import', 'add_format', 'manual_add_format',
+                                  'link', 'manual_link')}
+        review_count = sum(item.outcome == 'review' for item in self.import_plan)
+        new_books = counts['import'] + counts['manual_import']
+        formats = counts['add_format'] + counts['manual_add_format']
+        manual_links = counts['manual_link']
+        safe_links = counts['link']
+        actionable = bool(new_books + formats + safe_links + manual_links)
+        self.import_button.setText(f'Cloud-Aktionen übernehmen ({new_books + formats + safe_links + manual_links})')
+        self.import_button.setEnabled(actionable)
+        self.import_review_count = review_count
+        self.book_summary.setText(
+            f'{len(self.rows)} bestehende Links geprüft. Importvorschau: {new_books} Bücher, '
+            f'{formats} Formate, {safe_links} sichere und {manual_links} manuelle Zuordnungen; '
+            f'{review_count} Fälle offen. '
+            + (f'{len(self.import_conflicts)} Konfliktfälle werden bei diesem Lauf ausgelassen. ' if self.import_conflicts else '')
+            + (f'{len(self.reconciliation.unlinked_cloud_ids)} nicht verknüpfte und '
+               f'{len(self.reconciliation.stale_cloud_ids)} veraltete Cloud-Bücher bleiben vom Tag-Abgleich ausgeschlossen. '
+               if getattr(self, 'reconciliation', None) else '')
+            + 'Geprüfte Bücher können abgeglichen werden.'
+        )
+        if self.import_conflicts:
+            first = next(iter(self.import_conflicts.values()))
+            self.summary.setText(f'Problemfälle werden ausgelassen: {first}')
+        elif self.operation == 'ready':
+            self.summary.setText('Vorschau bereit. Es wurden noch keine Bibliotheksdaten geändert.')
+
+    def import_target_conflicts(self):
+        existing = {(link['book_id'], link['format'].lower()): link['cloud_id']
+                    for link in self.mapping.get('links', ())}
+        candidates = {}
+        titles = {item.cloud_id: item.metadata.title for item in self.import_plan}
+        conflicts = []
+        for item in self.import_plan:
+            if item.outcome not in {'link', 'manual_link', 'add_format', 'manual_add_format'}:
+                continue
+            if len(item.candidate_book_ids) != 1:
+                conflicts.append((item.cloud_id,
+                                  f'Für „{item.metadata.title}“ ist kein eindeutiges Calibre-Ziel gewählt.'))
+                continue
+            target = (item.candidate_book_ids[0], item.book_format.lower())
+            candidates.setdefault(target, []).append(item.cloud_id)
+            owner = existing.get(target)
+            if owner and owner != item.cloud_id:
+                candidates[target].append(owner)
+        for (book_id, book_format), cloud_ids in candidates.items():
+            unique_ids = tuple(dict.fromkeys(cloud_ids))
+            if len(unique_ids) < 2:
+                continue
+            names = ', '.join(titles.get(cloud_id, 'bereits verknüpftes Cloud-Buch')
+                              for cloud_id in unique_ids)
+            message = (f'{names} beanspruchen Calibre-Buch {book_id} im Format '
+                       f'{book_format.upper()}; diese Zuordnung wird ausgelassen.')
+            conflicts.extend((cloud_id, message) for cloud_id in unique_ids if cloud_id in titles)
+        return dict(conflicts)
+
+    def import_action_items(self):
+        return tuple(item for item in self.import_plan
+                     if item.cloud_id not in self.import_conflicts
+                     and item.outcome in {'import', 'manual_import', 'add_format', 'manual_add_format',
+                                          'link', 'manual_link'})
+
     def import_cloud_books(self):
-        new_books = sum(item.outcome == 'import' for item in self.import_plan)
-        new_formats = sum(item.outcome == 'add_format' for item in self.import_plan)
-        safe_links = sum(item.outcome == 'link' for item in self.import_plan)
-        if not (new_books or new_formats or safe_links):
+        action_items = self.import_action_items()
+        new_books = sum(item.outcome in {'import', 'manual_import'} for item in action_items)
+        new_formats = sum(item.outcome in {'add_format', 'manual_add_format'} for item in action_items)
+        safe_links = sum(item.outcome == 'link' for item in action_items)
+        manual_links = sum(item.outcome == 'manual_link' for item in action_items)
+        if not (new_books or new_formats or safe_links or manual_links):
             return
-        size = sum(item.path.stat().st_size for item in self.import_plan
-                   if item.outcome in {'import', 'add_format', 'link'})
+        try:
+            self.validate_import_targets(action_items)
+        except ValueError as error:
+            self.summary.setText(str(error))
+            return
+        size = sum(item.path.stat().st_size for item in action_items
+                   if item.path is not None and item.outcome in {
+                       'import', 'manual_import', 'add_format', 'manual_add_format', 'link',
+                   })
         answer = QMessageBox.question(
             self, 'Cloud-Bücher nach Calibre übernehmen',
-            f'{new_books} neue Bücher importieren, {new_formats} fehlende Formate ergänzen '
-            f'und {safe_links} sichere Verknüpfungen speichern?\n\n'
+            f'{new_books} Bücher importieren, {new_formats} Formate ergänzen, '
+            f'{safe_links} sichere und {manual_links} manuelle Zuordnungen speichern?\n\n'
+            'Manuelle Zuordnungen sind deine ausdrückliche Bestätigung, dass Cloud-Dokument und '
+            'Calibre-Buch zusammengehören. Bei separatem Import können Dubletten entstehen.\n\n'
             f'Unveränderte Quelldateien: {size / (1024 ** 3):.2f} GiB. '
-            f'{self.import_review_count} mehrdeutige Fälle bleiben unangetastet.',
+            f'{self.import_review_count} offene Fälle und {len(self.import_conflicts)} '
+            'Zuordnungskonflikte werden bei diesem Lauf ausgelassen.',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -420,6 +668,28 @@ class TagPreviewDialog(QDialog):
         self.process.start(str(self.executable), [
             'inventory', '--output', str(self.fresh_inventory_path), '--folder-id', self.folder,
         ])
+
+    def validate_import_targets(self, items=None):
+        items = self.import_action_items() if items is None else items
+        existing = {(link['book_id'], link['format'].lower()): link['cloud_id']
+                    for link in self.mapping.get('links', ())}
+        claimed = {}
+        for item in items:
+            if item.outcome not in {'link', 'manual_link', 'add_format', 'manual_add_format'}:
+                continue
+            if len(item.candidate_book_ids) != 1:
+                raise ValueError(f'Bitte für „{item.metadata.title}“ genau ein Calibre-Buch auswählen.')
+            book_id = item.candidate_book_ids[0]
+            target = (book_id, item.book_format.lower())
+            owner = existing.get(target)
+            if owner and owner != item.cloud_id:
+                raise ValueError(f'Das Calibre-Format {item.book_format} für „{item.metadata.title}“ '
+                                 'ist bereits mit einem anderen Cloud-Buch verknüpft.')
+            other_cloud = claimed.get(target)
+            if other_cloud and other_cloud != item.cloud_id:
+                raise ValueError(f'Mehrere Cloud-Bücher wurden demselben Calibre-Format zugeordnet: '
+                                 f'{item.metadata.title} ({item.book_format}).')
+            claimed[target] = item.cloud_id
 
     def finished_fresh_inventory(self, exit_code):
         self.timer.stop()
@@ -445,8 +715,13 @@ class TagPreviewDialog(QDialog):
             self.summary.setText(f'Import gestoppt; keine Bücher wurden durch diesen Lauf übernommen: {error}')
             self.import_button.setEnabled(True)
             return
-        self.import_queue = [item for item in self.import_plan
-                             if item.outcome in {'import', 'add_format', 'link'}]
+        try:
+            self.validate_import_targets(self.import_action_items())
+        except ValueError as error:
+            self.summary.setText(f'Import gestoppt; es wurde nichts geschrieben: {error}')
+            self.import_button.setEnabled(True)
+            return
+        self.import_queue = list(self.import_action_items())
         self.imported_count = self.added_format_count = self.linked_count = 0
         self.applying = True
         self.importing = True
@@ -456,15 +731,15 @@ class TagPreviewDialog(QDialog):
         if not self.import_queue:
             self.importing = False
             self.applying = False
-            self.operation = 'ready'
-            self.apply_button.setEnabled(False)
-            self.import_button.setEnabled(False)
-            self.book_summary.setText(
-                f'Buchimport abgeschlossen: {self.imported_count} Bücher importiert, '
-                f'{self.added_format_count} Formate ergänzt, {self.linked_count} Verknüpfungen gespeichert; '
-                f'{self.import_review_count} Fälle bleiben offen.'
+            self.operation = 'inventory'
+            self.summary.setText(
+                f'Import abgeschlossen: {self.imported_count} Bücher, {self.added_format_count} Formate und '
+                f'{self.linked_count} Verknüpfungen. Aktualisiere den Abgleich …'
             )
-            self.summary.setText('Bitte „Abgleich prüfen“ erneut öffnen, um die importierten Bücher frisch zu verifizieren.')
+            self.timer.start(90_000)
+            self.process.start(str(self.executable), [
+                'inventory', '--output', str(self.output), '--folder-id', self.folder, '--with-body-hashes',
+            ])
             return
         item = self.import_queue.pop(0)
         self.summary.setText(f'Calibre wird aktualisiert: {item.metadata.title}')
@@ -473,7 +748,7 @@ class TagPreviewDialog(QDialog):
             self.save_import_links(result['links'])
             self.imported_count += len(result['imported_book_ids'])
             self.added_format_count += len(result['added_format_book_ids'])
-            if item.outcome == 'link':
+            if item.outcome in {'link', 'manual_link'}:
                 self.linked_count += 1
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.importing = False
@@ -508,12 +783,14 @@ class TagPreviewDialog(QDialog):
         if self.mapping_state is None:
             raise ValueError('Kein dauerhafter Speicher für die Buchzuordnung konfiguriert.')
         links = {item['cloud_id']: item for item in self.mapping['links']}
-        local_ids = {item['book_id']: item['cloud_id'] for item in self.mapping['links']}
+        local_ids = {(item['book_id'], item['format'].lower()): item['cloud_id']
+                     for item in self.mapping['links']}
         documents = {doc['cloud_id']: doc for doc in self.inventory['documents']}
         for record in records:
-            other_cloud = local_ids.get(record['book_id'])
+            target = (record['book_id'], record['format'].lower())
+            other_cloud = local_ids.get(target)
             if other_cloud and other_cloud != record['cloud_id']:
-                raise ValueError(f'Calibre-Buch ist bereits mit Cloud-Dokument {other_cloud} verknüpft.')
+                raise ValueError(f'Calibre-Format ist bereits mit Cloud-Dokument {other_cloud} verknüpft.')
             document = documents.get(record['cloud_id'])
             if document is None:
                 raise ValueError('Cloud-Dokument fehlt im bestätigten Inventar.')
@@ -526,7 +803,7 @@ class TagPreviewDialog(QDialog):
             if record['cloud_id'] in links and links[record['cloud_id']] != entry:
                 raise ValueError(f'Bestehende Cloud-Zuordnung wurde geändert: {record["cloud_id"]}')
             links[record['cloud_id']] = entry
-            local_ids[record['book_id']] = record['cloud_id']
+            local_ids[target] = record['cloud_id']
         updated = dict(self.mapping)
         updated['links'] = list(links.values())
         linked_ids = set(links)
@@ -587,6 +864,7 @@ class TagPreviewDialog(QDialog):
                 cells = row['title'], ', '.join(plan.to_calibre), ', '.join(plan.to_cloud), ', '.join(review)
             for column, value in enumerate(cells):
                 self.table.setItem(index, column, QTableWidgetItem(value))
+            self.table.setItem(index, 4, QTableWidgetItem(''))
         self.table.resizeRowsToContents()
         self.table.setSortingEnabled(True)
         self.summary.setText(

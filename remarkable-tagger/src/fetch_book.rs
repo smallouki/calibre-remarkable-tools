@@ -288,6 +288,15 @@ mod tests {
         content.add_tag("Quelle:Calibre");
         let seeded = client.put_content(*item, &mut content).await.unwrap();
         let seeded_revision = seeded.hash().to_string();
+        let body_hash = client
+            .raw()
+            .item_index(*item)
+            .await
+            .unwrap()
+            .role(rmapi::files::FileRole::Body(rmapi::BodyKind::Epub))
+            .unwrap()
+            .hash
+            .to_string();
         let tags = vec!["Calibre-Hin".to_owned()];
         let before_edit = cloud.generation();
         assert!(
@@ -324,6 +333,7 @@ mod tests {
             serde_json::json!({
                 "schema_version": 1, "folder_id": scope.to_string(),
                 "documents": [{"cloud_id": book.to_string(), "cloud_revision": revision,
+                               "format": "epub", "sha256": body_hash,
                                "before": ["Quelle:Calibre", "Calibre-Hin"], "add": ["Batch"]}]
             })
         };

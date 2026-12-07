@@ -1,5 +1,6 @@
 """Plan the Cloud-to-Calibre book reconciliation for one selected folder."""
 from dataclasses import dataclass
+from .format_hash import format_sha256
 
 
 @dataclass(frozen=True)
@@ -23,10 +24,10 @@ class CloudBookDecision:
 
 
 def discover_exact_links(database, mapping, inventory):
-    """Add only one-to-one same-format SHA-256 links to a mapping in memory."""
+    """Add unique same-format SHA-256 links, allowing one Cloud document per local format."""
     links = list(mapping.get('links', ()))
     used_cloud = {row['cloud_id'] for row in links}
-    used_books = {row['book_id'] for row in links}
+    used_book_formats = {(row['book_id'], row['format'].lower()) for row in links}
     local = {}
     for book_id in database.all_book_ids():
         for book_format in database.formats(book_id):
@@ -34,7 +35,7 @@ def discover_exact_links(database, mapping, inventory):
             if fmt not in {'epub', 'pdf'}:
                 continue
             try:
-                digest = database.format_hash(book_id, fmt.upper())
+                digest = format_sha256(database, book_id, fmt)
             except (OSError, ValueError):
                 continue
             local.setdefault((fmt, digest), []).append(book_id)
@@ -45,12 +46,13 @@ def discover_exact_links(database, mapping, inventory):
             cloud.setdefault((row['format'], row['original_body_sha256']), []).append(row)
     additions = []
     for key, docs in cloud.items():
-        books = sorted(set(local.get(key, ())) - used_books)
+        books = sorted(book_id for book_id in set(local.get(key, ()))
+                       if (book_id, key[0]) not in used_book_formats)
         if len(docs) != 1 or len(books) != 1:
             continue
         row, = docs
         (book_id,) = books
-        if book_id in used_books:
+        if (book_id, key[0]) in used_book_formats:
             continue
         title = database.field_for('title', book_id)
         authors = list(database.field_for('authors', book_id) or ())
@@ -63,7 +65,7 @@ def discover_exact_links(database, mapping, inventory):
         }
         links.append(link)
         additions.append(link)
-        used_books.add(book_id)
+        used_book_formats.add((book_id, key[0]))
     enriched = dict(mapping)
     enriched['links'] = links
     current = {row.get('cloud_id'): row for row in inventory.get('documents', ())}
@@ -80,7 +82,7 @@ def discover_exact_links(database, mapping, inventory):
 
 
 def plan_unlinked_cloud_books(inventory, already_linked, local_file_matches, metadata_matches,
-                              local_formats, reserved_book_ids=()):
+                              local_formats, reserved_book_formats=()):
     """Classify unmatched Cloud books without writing to Calibre or Cloud.
 
     ``local_file_matches`` maps ``(format, sha256)`` to Calibre book IDs.
@@ -89,7 +91,7 @@ def plan_unlinked_cloud_books(inventory, already_linked, local_file_matches, met
     maps Calibre IDs to their existing format names.
     """
     linked = set(already_linked)
-    claimed_books = set(reserved_book_ids)
+    claimed_book_formats = {(book_id, fmt.lower()) for book_id, fmt in reserved_book_formats}
     decisions = []
     rows = [row for row in inventory.get('documents', ())
             if row.get('scope') == 'active' and row.get('format') in {'epub', 'pdf'}
@@ -107,11 +109,12 @@ def plan_unlinked_cloud_books(inventory, already_linked, local_file_matches, met
             continue
 
         book_id = candidates[0]
-        if book_id in claimed_books:
+        target = (book_id, row['format'].lower())
+        if target in claimed_book_formats:
             decisions.append(CloudBookDecision(cloud_id, 'review', candidates,
                                                'Calibre-Buch wäre mehreren Cloud-Dokumenten zugeordnet.'))
             continue
-        claimed_books.add(book_id)
+        claimed_book_formats.add(target)
         if exact:
             decisions.append(CloudBookDecision(cloud_id, 'link', candidates, 'Datei-Hash stimmt exakt.'))
             continue

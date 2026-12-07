@@ -1,6 +1,6 @@
 # Calibre reMarkable Tools
 
-Calibre plugins for local reMarkable export and scoped Cloud access through a separate Rust adapter. The Python plugins use Calibre and the standard library.
+Calibre plugins for local reMarkable export and scoped Cloud access. The Cloud plugin ZIP bundles its platform-specific Rust adapter, so Calibre users install and configure one plugin without a separate adapter build.
 
 ## Plugins
 
@@ -8,15 +8,15 @@ Calibre plugins for local reMarkable export and scoped Cloud access through a se
 | --- | --- | --- |
 | Paper Pro folder driver | 0.1.0 | Virtual device, EPUB/PDF |
 | Paper Pro Move folder driver | 0.1.0 | Virtual device, EPUB/PDF |
-| reMarkable Smart Export | 0.1.8 | EPUB-first export and reviewed Cloud tag reconciliation |
-| reMarkable Cloud | 0.2.14 | Calibre device view and original EPUB/PDF download |
+| reMarkable Smart Export | 0.1.33 | EPUB-first export, offline help, Cloud sync, duplicate review, device-format column and opt-in automatic tag additions |
+| reMarkable Cloud | 0.2.28 | Calibre-owned account onboarding, bundled Cloud adapter, device view, original EPUB/PDF download, upload and recoverable trash |
 
 Minimum declared Calibre version is 9.18.0. The local export plugins declare macOS, Linux and Windows. The Cloud driver declares macOS and Linux and is verified on macOS.
 
 ## Installation
 
-1. Run `python3 build.py` from the repository root.
-2. In Calibre, open Preferences → Plugins → Load plugin from file. Install the two folder drivers and Smart Export from `dist/` and restart Calibre.
+1. Run `python3 build.py` from the repository root. Building requires Rust/Cargo; it creates a single download bundle containing all four Calibre plugin ZIPs and a platform-specific Cloud adapter.
+2. Extract `remarkable_tools_calibre_*.zip`. In Calibre, open Preferences → Plugins → Load plugin from file and install the plugin ZIPs from its `plugins/` directory, then restart Calibre.
 3. Create local export folders for Paper Pro and Move. Use Connect/share → Connect to folder, selecting the matching virtual device type.
 4. Select books in the library and invoke **reMarkable Smart Export**, rather than the standard Send to device action. Add the action to the toolbar in Preferences if necessary.
 5. Confirm any EPUB conversions. Keep the same library and target device connected while conversions run.
@@ -24,17 +24,37 @@ Minimum declared Calibre version is 9.18.0. The local export plugins declare mac
 
 ## Cloud device
 
-Install the `remarkable_cloud_driver` ZIP and build the Rust adapter with
-`cargo build --locked --manifest-path remarkable-tagger/Cargo.toml`. In Calibre,
-customize the **reMarkable Cloud** device plugin, select the adapter executable,
-load the available folders, choose a folder such as `/Bücher`, and enable the
-connection. The adapter uses the existing local device token. [Cloud adapter setup](remarkable-tagger/README.md#install-in-the-existing-project)
+The download bundle contains the platform-matching `remarkable_cloud_driver`
+ZIP under `plugins/`. It
+contains both the Calibre driver and the native Cloud adapter. In Calibre,
+customize the **reMarkable Cloud** device plugin, load the available folders,
+choose a folder such as `/Bücher`, and enable the connection. For a fresh
+connection, click **Mit reMarkable verbinden …** in
+the driver settings. Calibre opens reMarkable's device-connect page; enter the
+one-time code shown there into Calibre. The account password stays on
+reMarkable's website. Calibre stores the resulting device token in a private
+file in its own configuration directory, then loads the folder list. Calibre
+uses only this Calibre-owned token. [Cloud adapter setup](remarkable-tagger/README.md#install-in-the-existing-project)
 
 The device view includes EPUBs and PDFs in the selected folder and its active
 descendants. Calibre's **Add books to library** action prepares source files
-through the device driver. Document tags appear in the device metadata. This
-driver release supports reading and downloading. Upload, persistent Calibre
-book links for newly transferred books, unattended tag updates and reading-position sync are pending.
+through the device driver. Document tags appear in the device metadata. The
+driver supports reading, downloading, uploading selected books and moving
+selected Cloud documents to the recoverable Trash. Smart Export provides the
+reviewed book reconciliation, tag sync and reading-state actions.
+
+The managed Calibre text column `#remarkable_cloud_formats` (`reMarkable-Formate`)
+lists active remote formats such as `EPUB, PDF` for each linked Calibre book.
+For libraries with a verified Cloud mapping, startup creates the column once
+and then refreshes it automatically from the same in-memory Cloud inventory used by the device
+driver. It does not make a second Cloud inventory request. A manual refresh is
+also available in the menu. Calibre requires a restart after first creating the
+column; add it to the book list through **Add your own columns** if it is hidden.
+
+In Calibre's device view, **Remove books from device** moves selected Cloud
+documents to reMarkable's recoverable Trash. The driver validates each selected
+Cloud ID, format, revision and configured-folder scope immediately before the
+change. It does not permanently purge files.
 
 Open **Abgleich prüfen** from the **reMarkable Smart Export** toolbar menu to
 review the first tag reconciliation. Select a matching local report generated by
@@ -44,6 +64,26 @@ the reviewed additions after confirmation. The adapter verifies Cloud
 revisions, commits the Cloud changes against the checked generation, and
 verifies both sides before the plugin saves the common tag baseline. Tag
 removals and unsupported labels remain visible for review.
+
+After the first manually confirmed baseline, **Tags jetzt abgleichen** starts a
+visible Calibre job. The same additive reconciliation can run at startup when
+**Bestätigte Tags beim Calibre-Start automatisch ergänzen** is enabled in Smart
+Export preferences. It only uses confirmed book links, verifies the Cloud
+revision and original-file hash before applying, and never propagates deletions.
+Skipped links, removed tags and unsupported values are written to a per-run
+report. The setting is off by default.
+
+Unresolved Cloud books can be handled in the same preview: leave a case open,
+import it as a separate book, add its format to a selected Calibre book, or
+manually link it to a Calibre book. Manual links preserve existing files and
+require a separate confirmation; duplicate imports are explicitly labeled.
+The same Calibre book may be linked once per format, so separate EPUB and PDF
+Cloud documents can belong to one Calibre entry. Conflicting Cloud documents
+are identified per book and excluded from the current batch while other valid
+actions continue. After import, the dialog refreshes the inventory and tag
+preview automatically, reusing already downloaded source files. Tag changes
+can be applied to verified links while unresolved or stale books remain
+excluded. Cloud revisions and selected Calibre targets are rechecked before any write.
 
 ## Export policy
 
@@ -64,9 +104,9 @@ python3 -B build.py
 python3 -B build.py --output-dir /tmp/remarkable-plugins
 ```
 
-Unit tests and builds use the Python standard library. If Calibre CLI tools are available on `PATH` or in `/Applications/calibre.app`, the test suite also creates disposable libraries. Plugin installation and virtual folder transfer tests require Calibre 9.18.0 or later. These tests use an isolated Calibre configuration. The Smart Export test exercises the action with GUI and job-manager boundaries substituted.
+Unit tests use the Python standard library. Building the Cloud ZIP additionally requires Rust/Cargo and packages a native adapter for the build machine's OS and architecture. Create release ZIPs on each supported platform; do not distribute a platform-mismatched Cloud ZIP. If Calibre CLI tools are available on `PATH` or in `/Applications/calibre.app`, the test suite also creates disposable libraries. Plugin installation and virtual folder transfer tests require Calibre 9.18.0 or later. These tests use an isolated Calibre configuration. The Smart Export test exercises the action with GUI and job-manager boundaries substituted.
 
-GitLab CI runs the Python suite, compares two independent builds byte for byte and publishes the four plugin ZIPs as job artifacts. Calibre integration tests skip on runners without Calibre. ZIP entries use fixed timestamps and permissions. The Smart Export ZIP embeds the common export policy.
+GitLab CI runs the Python suite, compares two independent Linux builds byte for byte and publishes the four plugin ZIPs plus the single-download bundle as job artifacts. Calibre integration tests skip on runners without Calibre. ZIP entries use fixed timestamps and permissions. The Smart Export ZIP embeds the common export policy.
 
 ## Library Inventory
 
@@ -122,6 +162,16 @@ book.
 ## reMarkable Cloud folder
 
 The Smart Export plugin preferences let you select a Cloud folder from a read-only Cloud inventory. The plugin saves the folder UUID. The scoped inventory includes the selected folder and its active descendants. See the [Cloud inventory instructions](remarkable-tagger/README.md#cloud-inventory) for generating the folder list and passing the plugin preferences to the inventory command.
+
+**Komplettabgleich: Bücher, Lesestand & Anmerkungen** runs the safe Cloud-to-Calibre reconciliation first, opens the per-book review dialog for unresolved or skipped books, then imports reading positions and annotation archives for valid links. Calibre remains authoritative; this does not automatically upload books or write reading state back to the Cloud. Tag synchronization is a separate, additive action; its optional automatic mode is described above.
+
+When sending selected books, Smart Export asks per book whether it should create and send an EPUB if no EPUB exists but another supported format can be converted. If a PDF is also available, the user can instead send that PDF unchanged or skip the book. Original formats are preserved.
+
+The Smart Export menu also provides **Calibre-Dubletten prüfen**. The scan runs as a visible, cancellable Calibre job with progress. Candidate groups are based on normalized title/author matches and byte-level SHA-256 format hashes. The table shows each Calibre ID. Rows are preselected to merge into the lowest Calibre book ID when normalized title and authors match, every format hash was read, at least one format is byte-identical across books, and no same-format conflict exists; unique extra formats are copied into the target. That target row remains in the library. Other candidates need a per-row action in the final table column, whose merge choices name the target ID and title. The confirmation lists the chosen targets and sources. Selected records can be moved to Calibre's recoverable trash. Cleanup runs as a visible Calibre job after rechecking the affected records against the scan snapshot. Conflicting target formats are kept; conflicting new formats from multiple sources require a clearer plan. The detector is heuristic and does not decide whether editions or translations are interchangeable.
+
+**Lesestand und Anmerkungen abrufen** runs as a visible Calibre job for linked EPUB/PDF documents. It stores PDF page positions exactly when the linked bytes still match; EPUB progress is an approximate percentage. Text highlights are archived as revision-specific HTML/JSON extra files and do not alter book formats. **Lesestand und Anmerkungen senden** is available for selected Calibre books: it first creates a dry-run, then asks for confirmation, checks the current folder, revision and body hash again, updates the last-read page and additively restores text highlights with valid page anchors and geometry. Existing reMarkable highlights are preserved. Freehand strokes are archived when readable but are not reconstructed or written back. The write-back is disabled by default under Smart Export preferences and should only be enabled for an isolated test folder until Paper Pro/Move live tests pass. The first run creates a dedicated Calibre text column and asks for a restart before the sync can proceed.
+
+Cloud-to-Calibre reconciliation is available as **Cloud-Bücher im Hintergrund abgleichen**. It imports only EPUB/PDF documents inside the selected Cloud folder, uses byte-level SHA-256 to link exact local files, adds missing formats without replacing existing ones, and leaves uncertain matches in a per-run report. Downloads default to a 2048 MiB limit; zero disables downloads. Automatic startup reconciliation is optional and disabled by default in Smart Export preferences. This job does not upload Calibre books; uploads still require explicit user selection.
 
 ## Repository structure
 
