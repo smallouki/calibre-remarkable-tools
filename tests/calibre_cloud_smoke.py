@@ -100,15 +100,27 @@ else:
 fixture.chmod(0o700)
 
 driver = next(plugin for plugin in initialized_plugins() if plugin.name == 'reMarkable Cloud')
+driver_module = __import__(driver.__class__.__module__, fromlist=['CloudAdapter'])
 check(driver.is_customizable(), 'driver.is_customizable()')
 check(not driver.MANAGES_DEVICE_PRESENCE,
       'Cloud driver must use Calibre managed-device detection instead of USB scanning')
 check(driver.detect_managed_devices(()) is None, 'driver.detect_managed_devices(()) is None')
+silent_fallback_calls = []
+with patch('calibre.gui2.ui.get_gui', return_value=None), \
+        patch.object(driver_module, 'monotonic', side_effect=(0, 1, 16)), \
+        patch.object(driver_module, 'sleep'):
+    try:
+        driver.load_inventory_job(SimpleNamespace(inventory=lambda: silent_fallback_calls.append(True)))
+    except OSError as error:
+        check('Auftragsmanager wurde beim Start nicht verfügbar' in str(error),
+              'missing startup GUI did not produce an explicit diagnostic')
+    else:
+        raise AssertionError('Cloud inventory silently ran without the Calibre job manager')
+check(not silent_fallback_calls, 'Cloud inventory silently fell back to an invisible direct call')
 driver.preferences.update(enabled=True, adapter=str(fixture), folder_id=folder_id)
 detected = driver.detect_managed_devices(())
 check(detected == (str(fixture), folder_id), 'detected == (str(fixture), folder_id)')
 driver.reset(detected_device=detected)
-driver_module = __import__(driver.__class__.__module__, fromlist=['CloudAdapter'])
 
 class FakeThreadedJob:
     def __init__(self, type_, description, func, args, kwargs, callback=None, **_):

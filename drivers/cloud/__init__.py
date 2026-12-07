@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Event
 import json
 import os
-from time import gmtime
+from time import gmtime, monotonic, sleep
 import traceback
 from types import SimpleNamespace
 from uuid import UUID
@@ -24,7 +24,7 @@ class RemarkableCloud(DevicePlugin):
     gui_name = name
     description = 'reMarkable Cloud-Bücher anzeigen und Originaldateien nach Calibre kopieren.'
     author = 'OpenAI'
-    version = (0, 2, 5)
+    version = (0, 2, 6)
     minimum_calibre_version = (9, 18, 0)
     supported_platforms = ['osx', 'linux']
     MANAGES_DEVICE_PRESENCE = False
@@ -122,16 +122,23 @@ class RemarkableCloud(DevicePlugin):
         try:
             from calibre.gui2.ui import get_gui
             from calibre.gui2.threaded_jobs import ThreadedJob
-            gui = get_gui()
-        except (ImportError, RuntimeError):
-            gui = None
-            ThreadedJob = None
-        if gui is None:
-            return adapter.inventory()
-        device_manager = getattr(gui, 'device_manager', None)
-        job_manager = getattr(device_manager, 'job_manager', None)
-        if job_manager is None or ThreadedJob is None:
-            raise OSError('Calibres Auftragsmanager ist nicht verfügbar; Cloud-Inventar wurde nicht gestartet.')
+        except ImportError as error:
+            raise OSError('Calibres GUI-Auftragsmanager konnte nicht geladen werden.') from error
+
+        deadline = monotonic() + 15
+        job_manager = None
+        while monotonic() < deadline:
+            try:
+                gui = get_gui()
+            except RuntimeError:
+                gui = None
+            device_manager = getattr(gui, 'device_manager', None) if gui is not None else None
+            job_manager = getattr(device_manager, 'job_manager', None)
+            if job_manager is not None:
+                break
+            sleep(0.1)
+        if job_manager is None:
+            raise OSError('Calibres Auftragsmanager wurde beim Start nicht verfügbar; Cloud-Inventar wurde nicht gestartet.')
 
         completed = Event()
         job = ThreadedJob(
